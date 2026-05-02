@@ -42,8 +42,15 @@ const MACRO_FILE_EXTENSION = 'rmgmacro';
 const FULL_BACKUP_MAGIC = 'remote-mgmt.full-backup';
 const MACRO_FILE_MAGIC = 'remote-mgmt.macro';
 
+function getHomeDir() {
+  if (process.platform === 'win32' && process.env.USERPROFILE) {
+    return path.resolve(process.env.USERPROFILE);
+  }
+  return os.homedir();
+}
+
 function getSshDir() {
-  return path.join(os.homedir(), '.ssh');
+  return path.join(getHomeDir(), '.ssh');
 }
 
 function getConfigPath() {
@@ -60,6 +67,15 @@ function getPublicKeyPath() {
 
 function getMacroStorePath() {
   return path.join(app.getPath('userData'), 'macros.json');
+}
+
+function toOpenSshPath(filePath) {
+  const normalized = path.resolve(filePath);
+  return process.platform === 'win32' ? normalized.replace(/\\/g, '/') : normalized;
+}
+
+function getOpenSshConfigPath() {
+  return toOpenSshPath(getConfigPath());
 }
 
 function timestamp() {
@@ -389,6 +405,17 @@ function formatCommand(command, args) {
   return [command, ...args.map((arg) => (/\s/.test(arg) ? JSON.stringify(arg) : arg))].join(' ');
 }
 
+function describeSsh2Command(label, host) {
+  const target = getSsh2Target(host);
+  const identity = expandIdentityFilePath(host.identityFile) || identityFileCandidates(host).find((candidate) => fs.existsSync(candidate)) || '';
+  return [
+    label,
+    `${target.username}@${target.hostName}:${target.port}`,
+    identity ? `IdentityFile=${toOpenSshPath(identity)}` : 'IdentityFile=<default-or-agent>',
+    host.proxyJump ? `ProxyJump=${host.proxyJump}` : '',
+  ].filter(Boolean).join(' ');
+}
+
 function sendRunEvent(webContents, event) {
   if (!event?.runId || !webContents || webContents.isDestroyed?.()) {
     return;
@@ -407,7 +434,7 @@ function runCommand(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     const child = spawn(command, args, {
-      cwd: options.cwd || os.homedir(),
+      cwd: options.cwd || getHomeDir(),
       env: { ...process.env, ...(options.env || {}) },
       windowsHide: true,
     });
@@ -503,7 +530,7 @@ function getSsh2Target(host) {
 }
 
 function expandIdentityFilePath(filePath) {
-  const homeDir = os.homedir();
+  const homeDir = getHomeDir();
   const userName = os.userInfo().username;
   let expanded = String(filePath || '').trim();
 
@@ -513,6 +540,8 @@ function expandIdentityFilePath(filePath) {
 
   expanded = expanded.replace(/^['"]|['"]$/g, '');
   expanded = expanded
+    .replace(/%USERPROFILE%/gi, homeDir)
+    .replace(/%HOME%/gi, homeDir)
     .replace(/\$HOME\b/g, homeDir)
     .replace(/\$\{HOME\}/g, homeDir)
     .replace(/%d/g, homeDir)
@@ -521,7 +550,7 @@ function expandIdentityFilePath(filePath) {
   if (expanded === '~') {
     return homeDir;
   }
-  if (expanded.startsWith('~/')) {
+  if (expanded.startsWith('~/') || expanded.startsWith('~\\')) {
     return path.join(homeDir, expanded.slice(2));
   }
   return expanded;
@@ -576,10 +605,22 @@ async function readPrivateKeyForHost(host, password) {
   return null;
 }
 
+async function canUseSsh2Auth(host, password = '') {
+  if (password) {
+    return true;
+  }
+
+  if (await readPrivateKeyForHost(host, '')) {
+    return true;
+  }
+
+  return false;
+}
+
 async function getSsh2AuthOptions(host, password) {
   const privateKey = await readPrivateKeyForHost(host, password);
   const agent = process.env.SSH_AUTH_SOCK || '';
-  const authHandler = ['none'];
+  const authHandler = [];
   const authOptions = {};
 
   if (privateKey) {
@@ -603,6 +644,8 @@ async function getSsh2AuthOptions(host, password) {
     authOptions.tryKeyboard = true;
     authHandler.push('password', 'keyboard-interactive');
   }
+
+  authHandler.push('none');
 
   return {
     ...authOptions,
@@ -1188,8 +1231,8 @@ async function testConnection(payload, webContents) {
   emit({ type: 'start', title: '접속 테스트', message: `${alias} 연결을 시도합니다.` });
 
   try {
-    if (password) {
-      emit({ type: 'step-start', label, command: 'true' });
+    if (await canUseSsh2Auth(host, password)) {
+      emit({ type: 'step-start', label, command: describeSsh2Command('ssh2 true', host) });
       const steps = await runSsh2Session(host, password, async (conn) => [
         await execWithSsh2(conn, label, 'true', '', {
           onStdout: (data) => emit({ type: 'stdout', label, data }),
@@ -1206,7 +1249,7 @@ async function testConnection(payload, webContents) {
       return result;
     }
 
-    const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'true'];
+    const args = ['-F', getOpenSshConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'true'];
     emit({ type: 'step-start', label, command: formatCommand('ssh', args) });
     const step = await runCommand('ssh', args, {
       onStdout: (data) => emit({ type: 'stdout', label, data }),
@@ -1274,7 +1317,7 @@ async function testSingleHostStatus(host) {
   }
 
   try {
-    const step = await runCommand('ssh', ['-F', getConfigPath(), ...HOST_STATUS_OPTIONS, alias, 'true']);
+    const step = await runCommand('ssh', ['-F', getOpenSshConfigPath(), ...HOST_STATUS_OPTIONS, alias, 'true']);
     const ok = step.code === 0;
     const message = ok ? '접속 가능' : (step.stderr || step.stdout || `ssh exited with code ${step.code}`).trim().slice(0, 500);
     return {
@@ -1336,12 +1379,12 @@ async function inspectAuthorizedKeys(payload) {
   const localIdentity = publicKeyIdentity(localPublicKey);
   let steps;
 
-  if (password) {
+  if (await canUseSsh2Auth(host, password)) {
     steps = await runSsh2Session(host, password, async (conn) => [
       await execWithSsh2(conn, 'Read authorized_keys', command),
     ]);
   } else {
-    const step = await runCommand('ssh', ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, command]);
+    const step = await runCommand('ssh', ['-F', getOpenSshConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, command]);
     steps = [{ label: 'Read authorized_keys', ...step }];
   }
 
@@ -1386,7 +1429,7 @@ async function patchAuthorizedKey(payload) {
     '',
   ].join('\n');
 
-  if (password) {
+  if (await canUseSsh2Auth(host, password)) {
     const steps = await runSsh2Session(host, password, async (conn) => [
       await execWithSsh2(conn, 'Patch authorized_keys', 'sh -s', script),
     ]);
@@ -1397,7 +1440,7 @@ async function patchAuthorizedKey(payload) {
     };
   }
 
-  const step = await runCommand('ssh', ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'sh -s'], { stdin: script });
+  const step = await runCommand('ssh', ['-F', getOpenSshConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'sh -s'], { stdin: script });
   return {
     ok: step.code === 0,
     hostAlias: alias,
@@ -1424,7 +1467,7 @@ async function deleteAuthorizedKey(payload) {
     '',
   ].join('\n');
 
-  if (password) {
+  if (await canUseSsh2Auth(host, password)) {
     const steps = await runSsh2Session(host, password, async (conn) => [
       await execWithSsh2(conn, 'Delete authorized_keys entry', 'sh -s', script),
     ]);
@@ -1435,7 +1478,7 @@ async function deleteAuthorizedKey(payload) {
     };
   }
 
-  const step = await runCommand('ssh', ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'sh -s'], { stdin: script });
+  const step = await runCommand('ssh', ['-F', getOpenSshConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'sh -s'], { stdin: script });
   return {
     ok: step.code === 0,
     hostAlias: alias,
@@ -1794,7 +1837,7 @@ async function runMacro(payload, webContents) {
   emit({ type: 'start', title: `매크로 실행: ${macro.name}`, message: `${alias}에서 ${macro.name} 매크로를 실행합니다.` });
 
   try {
-    if (password) {
+    if (await canUseSsh2Auth(host, password)) {
       const result = await runMacroWithSsh2(alias, host, password, macro, emit);
       emit({ type: 'done', result, message: result.ok ? '매크로 실행 완료' : '매크로 실행 실패' });
       return result;
@@ -1810,7 +1853,7 @@ async function runMacro(payload, webContents) {
       }
 
       const uploadKind = await getLocalUploadKind(upload.localPath);
-      const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS];
+      const args = ['-F', getOpenSshConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS];
       if (uploadKind === 'directory') {
         args.push('-r');
       }
@@ -1832,7 +1875,7 @@ async function runMacro(payload, webContents) {
     }
 
     const label = `Run ${macro.name}`;
-    const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'bash -s'];
+    const args = ['-F', getOpenSshConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'bash -s'];
     emit({ type: 'step-start', label, command: formatCommand('ssh', args) });
     const sshStep = await runCommand('ssh', args, {
       stdin: macro.script || '',
