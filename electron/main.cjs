@@ -5,9 +5,11 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const AdmZip = require('adm-zip');
 const { Client, utils: sshUtils } = require('ssh2');
 
 let mainWindow;
+const terminalSessions = new Map();
 
 const MANAGED_OPTION_KEYS = new Set([
   'hostname',
@@ -20,6 +22,25 @@ const MANAGED_OPTION_KEYS = new Set([
   'stricthostkeychecking',
 ]);
 const OPENSSH_NON_INTERACTIVE_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=1'];
+const HOST_STATUS_OPTIONS = [
+  '-o',
+  'BatchMode=yes',
+  '-o',
+  'ConnectTimeout=4',
+  '-o',
+  'ConnectionAttempts=1',
+  '-o',
+  'NumberOfPasswordPrompts=0',
+  '-o',
+  'ServerAliveInterval=3',
+  '-o',
+  'ServerAliveCountMax=1',
+];
+const TAG_COMMENT_PATTERN = /^\s*#\s*remote-mgmt-tags\s*:\s*(.*)$/i;
+const FULL_BACKUP_EXTENSION = 'rmgbackup';
+const MACRO_FILE_EXTENSION = 'rmgmacro';
+const FULL_BACKUP_MAGIC = 'remote-mgmt.full-backup';
+const MACRO_FILE_MAGIC = 'remote-mgmt.macro';
 
 function getSshDir() {
   return path.join(os.homedir(), '.ssh');
@@ -111,6 +132,26 @@ function firstOptionValue(bodyLines, key) {
   return '';
 }
 
+function isTagCommentLine(line) {
+  return TAG_COMMENT_PATTERN.test(line);
+}
+
+function normalizeTags(tags) {
+  const values = Array.isArray(tags) ? tags : String(tags || '').split(/[,\n]/);
+  return [...new Set(values.map((tag) => String(tag || '').trim()).filter(Boolean))];
+}
+
+function parseHostTags(bodyLines) {
+  const tags = [];
+  for (const line of bodyLines) {
+    const match = line.match(TAG_COMMENT_PATTERN);
+    if (match) {
+      tags.push(...normalizeTags(match[1]));
+    }
+  }
+  return normalizeTags(tags);
+}
+
 function parseSshConfig(content) {
   const lines = splitLines(content);
   const hosts = [];
@@ -148,6 +189,7 @@ function parseSshConfig(content) {
       forwardAgent: firstOptionValue(current.bodyLines, 'ForwardAgent'),
       serverAliveInterval: firstOptionValue(current.bodyLines, 'ServerAliveInterval'),
       strictHostKeyChecking: firstOptionValue(current.bodyLines, 'StrictHostKeyChecking'),
+      tags: parseHostTags(current.bodyLines),
       optionsText: current.bodyLines.join('\n'),
       leadingText: current.leadingLines.join('\n'),
     });
@@ -212,6 +254,7 @@ function normalizeHostDraft(host) {
     forwardAgent: String(host.forwardAgent || '').trim(),
     serverAliveInterval: String(host.serverAliveInterval || '').trim(),
     strictHostKeyChecking: String(host.strictHostKeyChecking || '').trim(),
+    tags: normalizeTags(host.tags),
     optionsText: String(host.optionsText || '').replace(/\r\n/g, '\n'),
     leadingText: String(host.leadingText || '').replace(/\r\n/g, '\n'),
   };
@@ -240,6 +283,9 @@ function serializeSshConfig(rawPreamble, hosts, rawTail = '') {
     }
 
     output.push(`Host ${patterns}`);
+    if (host.tags.length > 0) {
+      output.push(`  # remote-mgmt-tags: ${host.tags.join(', ')}`);
+    }
 
     [
       ['HostName', host.hostName],
@@ -257,6 +303,10 @@ function serializeSshConfig(rawPreamble, hosts, rawTail = '') {
     });
 
     splitLines(host.optionsText).forEach((line) => {
+      if (isTagCommentLine(line)) {
+        return;
+      }
+
       const option = parseOptionLine(line);
       if (option && MANAGED_OPTION_KEYS.has(option.key.toLowerCase())) {
         return;
@@ -339,6 +389,20 @@ function formatCommand(command, args) {
   return [command, ...args.map((arg) => (/\s/.test(arg) ? JSON.stringify(arg) : arg))].join(' ');
 }
 
+function sendRunEvent(webContents, event) {
+  if (!event?.runId || !webContents || webContents.isDestroyed?.()) {
+    return;
+  }
+  webContents.send('run:event', {
+    ...event,
+    at: event.at || new Date().toISOString(),
+  });
+}
+
+function createRunEmitter(webContents, runId, hostAlias, kind) {
+  return (event) => sendRunEvent(webContents, { runId, hostAlias, kind, ...event });
+}
+
 function runCommand(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
@@ -352,10 +416,14 @@ function runCommand(command, args, options = {}) {
     let stderr = '';
 
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
+      const data = chunk.toString();
+      stdout += data;
+      options.onStdout?.(data);
     });
     child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
+      const data = chunk.toString();
+      stderr += data;
+      options.onStderr?.(data);
     });
     child.on('error', reject);
     child.on('close', (code) => {
@@ -669,11 +737,12 @@ async function connectWithSsh2(host, password, depth = 0) {
   return targetConn;
 }
 
-function execWithSsh2(conn, label, command, stdin = '') {
+function execWithSsh2(conn, label, command, stdin = '', options = {}) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     conn.exec(command, (error, stream) => {
       if (error) {
+        options.onStderr?.(error.message);
         resolve({
           label,
           command,
@@ -701,11 +770,15 @@ function execWithSsh2(conn, label, command, stdin = '') {
           });
         })
         .on('data', (chunk) => {
-          stdout += chunk.toString();
+          const data = chunk.toString();
+          stdout += data;
+          options.onStdout?.(data);
         });
 
       stream.stderr.on('data', (chunk) => {
-        stderr += chunk.toString();
+        const data = chunk.toString();
+        stderr += data;
+        options.onStderr?.(data);
       });
       stream.on('exit', (code) => {
         exitCode = code ?? 0;
@@ -790,10 +863,11 @@ async function getLocalUploadKind(localPath) {
   return stats.isDirectory() ? 'directory' : 'file';
 }
 
-async function uploadPathWithSsh2(conn, localPath, remotePath, uploadKind) {
+async function uploadPathWithSsh2(conn, localPath, remotePath, uploadKind, options = {}) {
   return new Promise((resolve) => {
     conn.sftp(async (error, sftp) => {
       if (error) {
+        options.onStderr?.(error.message);
         resolve({ ok: false, stdout: '', stderr: error.message });
         return;
       }
@@ -801,12 +875,19 @@ async function uploadPathWithSsh2(conn, localPath, remotePath, uploadKind) {
       try {
         const isDirectory = uploadKind === 'directory';
         if (!isDirectory) {
+          options.onStdout?.(`uploading ${localPath} -> ${remotePath}\n`);
           const parentResult = await ensureRemoteDirectory(sftp, path.posix.dirname(remotePath));
           if (!parentResult.ok) {
+            options.onStderr?.(`${parentResult.stderr}\n`);
             resolve({ ok: false, stdout: '', stderr: parentResult.stderr });
             return;
           }
           const putResult = await sftpFastPut(sftp, localPath, remotePath);
+          if (putResult.ok) {
+            options.onStdout?.(`uploaded ${remotePath}\n`);
+          } else {
+            options.onStderr?.(`${putResult.stderr}\n`);
+          }
           resolve({ ...putResult, stdout: putResult.ok ? remotePath : '' });
           return;
         }
@@ -822,9 +903,11 @@ async function uploadPathWithSsh2(conn, localPath, remotePath, uploadKind) {
         const uploadDirectory = async (sourceDir, targetDir) => {
           const mkdirResult = await ensureRemoteDirectory(sftp, targetDir);
           if (!mkdirResult.ok) {
+            options.onStderr?.(`${mkdirResult.stderr}\n`);
             throw new Error(mkdirResult.stderr);
           }
           created.push(targetDir);
+          options.onStdout?.(`created directory ${targetDir}\n`);
 
           const entries = await fsp.readdir(sourceDir, { withFileTypes: true });
           for (const entry of entries) {
@@ -835,13 +918,17 @@ async function uploadPathWithSsh2(conn, localPath, remotePath, uploadKind) {
             } else if (entry.isFile()) {
               const parentResult = await ensureRemoteDirectory(sftp, path.posix.dirname(targetPath));
               if (!parentResult.ok) {
+                options.onStderr?.(`${parentResult.stderr}\n`);
                 throw new Error(parentResult.stderr);
               }
+              options.onStdout?.(`uploading ${sourcePath} -> ${targetPath}\n`);
               const putResult = await sftpFastPut(sftp, sourcePath, targetPath);
               if (!putResult.ok) {
+                options.onStderr?.(`${putResult.stderr}\n`);
                 throw new Error(putResult.stderr);
               }
               uploaded.push(targetPath);
+              options.onStdout?.(`uploaded ${targetPath}\n`);
             }
           }
         };
@@ -853,6 +940,7 @@ async function uploadPathWithSsh2(conn, localPath, remotePath, uploadKind) {
           stderr: '',
         });
       } catch (uploadError) {
+        options.onStderr?.(`${uploadError.message}\n`);
         resolve({ ok: false, stdout: '', stderr: uploadError.message });
       } finally {
         sftp.end();
@@ -901,7 +989,6 @@ async function saveConfig(payload) {
   const configPath = getConfigPath();
   const hosts = Array.isArray(payload?.hosts) ? payload.hosts : [];
   const content = serializeSshConfig(payload?.rawPreamble || '', hosts, payload?.rawTail || '');
-  const backupPath = await backupFile(configPath);
 
   await fsp.writeFile(configPath, content, { mode: 0o600 });
   if (process.platform !== 'win32') {
@@ -911,7 +998,32 @@ async function saveConfig(payload) {
   const state = await readConfig();
   return {
     ...state,
-    backupPath,
+    backupPath: null,
+  };
+}
+
+async function readRawConfig() {
+  await ensureSshDir();
+  const configPath = getConfigPath();
+  return {
+    configPath,
+    content: (await exists(configPath)) ? await fsp.readFile(configPath, 'utf8') : '',
+  };
+}
+
+async function saveRawConfig(payload = {}) {
+  await ensureSshDir();
+  const configPath = getConfigPath();
+  const content = String(payload.content || '').replace(/\r\n/g, '\n');
+
+  await fsp.writeFile(configPath, content.endsWith('\n') || !content ? content : `${content}\n`, { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    await fsp.chmod(configPath, 0o600).catch(() => undefined);
+  }
+
+  return {
+    ...(await readRawConfig()),
+    backupPath: null,
   };
 }
 
@@ -1067,26 +1179,154 @@ async function readLocalPublicKeyEntry(required = false) {
   };
 }
 
-async function testConnection(payload) {
+async function testConnection(payload, webContents) {
   const { alias, host, password } = await resolveRuntimeTarget(payload);
+  const runId = String(payload?.runId || crypto.randomUUID());
+  const emit = createRunEmitter(webContents, runId, alias, 'connection-test');
+  const label = 'Connection test';
 
-  if (password) {
-    const steps = await runSsh2Session(host, password, async (conn) => [
-      await execWithSsh2(conn, 'Connection test', 'true'),
-    ]);
-    return {
-      ok: steps.every((step) => step.code === 0),
+  emit({ type: 'start', title: '접속 테스트', message: `${alias} 연결을 시도합니다.` });
+
+  try {
+    if (password) {
+      emit({ type: 'step-start', label, command: 'true' });
+      const steps = await runSsh2Session(host, password, async (conn) => [
+        await execWithSsh2(conn, label, 'true', '', {
+          onStdout: (data) => emit({ type: 'stdout', label, data }),
+          onStderr: (data) => emit({ type: 'stderr', label, data }),
+        }),
+      ]);
+      emit({ type: 'step-end', label, step: steps[0] });
+      const result = {
+        ok: steps.every((step) => step.code === 0),
+        hostAlias: alias,
+        steps,
+      };
+      emit({ type: 'done', result, message: result.ok ? '접속 테스트 성공' : '접속 테스트 실패' });
+      return result;
+    }
+
+    const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'true'];
+    emit({ type: 'step-start', label, command: formatCommand('ssh', args) });
+    const step = await runCommand('ssh', args, {
+      onStdout: (data) => emit({ type: 'stdout', label, data }),
+      onStderr: (data) => emit({ type: 'stderr', label, data }),
+    });
+    const labeledStep = { label, ...step };
+    emit({ type: 'step-end', label, step: labeledStep });
+    const result = {
+      ok: step.code === 0,
       hostAlias: alias,
-      steps,
+      steps: [labeledStep],
+    };
+    emit({ type: 'done', result, message: result.ok ? '접속 테스트 성공' : '접속 테스트 실패' });
+    return result;
+  } catch (error) {
+    emit({ type: 'error', title: '접속 테스트', message: error.message || String(error) });
+    throw error;
+  }
+}
+
+function runnableHostAlias(host) {
+  const alias = String(host?.alias || String(host?.hostPatterns || '').split(/\s+/)[0] || '').trim();
+  return alias && !/[*?\s]/.test(alias) ? alias : '';
+}
+
+function normalizeStatusHost(host) {
+  return {
+    id: String(host?.id || crypto.randomUUID()),
+    alias: runnableHostAlias(host),
+    hostPatterns: String(host?.hostPatterns || ''),
+  };
+}
+
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < items.length) {
+        const index = cursor;
+        cursor += 1;
+        results[index] = await worker(items[index], index);
+      }
+    }),
+  );
+
+  return results;
+}
+
+async function testSingleHostStatus(host) {
+  const alias = host.alias;
+  const checkedAt = new Date().toISOString();
+  if (!alias) {
+    return {
+      id: host.id,
+      alias: host.hostPatterns || '',
+      ok: false,
+      status: 'skipped',
+      durationMs: 0,
+      message: '실행 가능한 단일 Host alias가 아닙니다.',
+      checkedAt,
     };
   }
 
-  const step = await runCommand('ssh', ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'true']);
-  return {
-    ok: step.code === 0,
-    hostAlias: alias,
-    steps: [{ label: 'Connection test', ...step }],
-  };
+  try {
+    const step = await runCommand('ssh', ['-F', getConfigPath(), ...HOST_STATUS_OPTIONS, alias, 'true']);
+    const ok = step.code === 0;
+    const message = ok ? '접속 가능' : (step.stderr || step.stdout || `ssh exited with code ${step.code}`).trim().slice(0, 500);
+    return {
+      id: host.id,
+      alias,
+      ok,
+      status: ok ? 'online' : 'offline',
+      durationMs: step.durationMs,
+      message,
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    return {
+      id: host.id,
+      alias,
+      ok: false,
+      status: 'offline',
+      durationMs: 0,
+      message: error.message || String(error),
+      checkedAt: new Date().toISOString(),
+    };
+  }
+}
+
+async function testHostStatuses(payload = {}) {
+  const sourceHosts = Array.isArray(payload.hosts) ? payload.hosts : (await readConfig()).hosts;
+  const hosts = sourceHosts.map(normalizeStatusHost);
+  const results = new Array(hosts.length);
+  const runnable = [];
+
+  hosts.forEach((host, index) => {
+    if (!host.alias) {
+      results[index] = {
+        id: host.id,
+        alias: host.hostPatterns || '',
+        ok: false,
+        status: 'skipped',
+        durationMs: 0,
+        message: '실행 가능한 단일 Host alias가 아닙니다.',
+        checkedAt: new Date().toISOString(),
+      };
+      return;
+    }
+    runnable.push({ host, index });
+  });
+
+  const tested = await mapWithConcurrency(runnable, 6, ({ host }) => testSingleHostStatus(host));
+  tested.forEach((status, index) => {
+    results[runnable[index].index] = status;
+  });
+
+  return results;
 }
 
 async function inspectAuthorizedKeys(payload) {
@@ -1264,7 +1504,224 @@ async function deleteMacro(macroId) {
   return persistMacros(macros.filter((macro) => macro.id !== macroId));
 }
 
-async function runMacroWithSsh2(alias, host, password, macro) {
+function sanitizeFileName(value, fallback = 'remote-mgmt') {
+  const sanitized = String(value || '')
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return sanitized || fallback;
+}
+
+function ensureExtension(filePath, extension) {
+  return filePath.toLowerCase().endsWith(`.${extension}`) ? filePath : `${filePath}.${extension}`;
+}
+
+function backupMetadata(type) {
+  return {
+    magic: type === 'macro' ? MACRO_FILE_MAGIC : FULL_BACKUP_MAGIC,
+    version: 1,
+    app: 'remote-mgmt',
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function macroFilePayload(macro) {
+  return {
+    ...backupMetadata('macro'),
+    macro: normalizeMacro({
+      ...macro,
+      id: macro.id || crypto.randomUUID(),
+      createdAt: macro.createdAt,
+    }),
+  };
+}
+
+function normalizeImportedMacro(macro) {
+  const now = new Date().toISOString();
+  const normalized = normalizeMacro({
+    ...macro,
+    id: macro.id || crypto.randomUUID(),
+    createdAt: macro.createdAt || now,
+  });
+  return {
+    ...normalized,
+    updatedAt: macro.updatedAt || normalized.updatedAt,
+  };
+}
+
+function validateMacroStoreContent(content) {
+  const parsed = JSON.parse(content || '{"macros":[]}');
+  if (!Array.isArray(parsed.macros)) {
+    throw new Error('백업 파일의 매크로 데이터 형식이 올바르지 않습니다.');
+  }
+  return JSON.stringify({ macros: parsed.macros.map(normalizeImportedMacro) }, null, 2);
+}
+
+function readZipText(zip, entryName, fallback = '') {
+  const entry = zip.getEntry(entryName);
+  if (!entry) {
+    return fallback;
+  }
+  return zip.readAsText(entry);
+}
+
+async function createFullBackup() {
+  const defaultPath = path.join(app.getPath('downloads'), `remote-mgmt-backup-${timestamp()}.${FULL_BACKUP_EXTENSION}`);
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Remote Management 백업 저장',
+    defaultPath,
+    filters: [{ name: 'Remote Management Backup', extensions: [FULL_BACKUP_EXTENSION] }],
+  });
+
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true, extension: FULL_BACKUP_EXTENSION, message: '백업 저장을 취소했습니다.' };
+  }
+
+  await ensureSshDir();
+  const savePath = ensureExtension(result.filePath, FULL_BACKUP_EXTENSION);
+  const zip = new AdmZip();
+  const configPath = getConfigPath();
+  const macroStorePath = getMacroStorePath();
+  const macroContent = (await exists(macroStorePath)) ? await fsp.readFile(macroStorePath, 'utf8') : JSON.stringify({ macros: [] }, null, 2);
+  validateMacroStoreContent(macroContent);
+
+  zip.addFile(
+    'metadata.json',
+    Buffer.from(
+      JSON.stringify(
+        {
+          ...backupMetadata('full'),
+          files: {
+            sshConfig: '~/.ssh/config',
+            macros: 'macros.json',
+          },
+        },
+        null,
+        2,
+      ),
+    ),
+  );
+  zip.addFile('ssh/config', (await exists(configPath)) ? await fsp.readFile(configPath) : Buffer.from(''));
+  zip.addFile('macros/macros.json', Buffer.from(macroContent));
+  zip.writeZip(savePath);
+
+  return {
+    ok: true,
+    canceled: false,
+    extension: FULL_BACKUP_EXTENSION,
+    path: savePath,
+    included: ['~/.ssh/config', 'macros.json'],
+    message: '백업 파일을 저장했습니다.',
+  };
+}
+
+async function restoreFullBackup() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Remote Management 백업 복원',
+    properties: ['openFile'],
+    filters: [{ name: 'Remote Management Backup', extensions: [FULL_BACKUP_EXTENSION] }],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return { ok: false, canceled: true, extension: FULL_BACKUP_EXTENSION, message: '백업 복원을 취소했습니다.' };
+  }
+
+  const backupPath = result.filePaths[0];
+  const zip = new AdmZip(backupPath);
+  const metadata = JSON.parse(readZipText(zip, 'metadata.json', '{}'));
+  if (metadata.magic !== FULL_BACKUP_MAGIC) {
+    throw new Error(`.${FULL_BACKUP_EXTENSION} 백업 파일이 아니거나 지원하지 않는 형식입니다.`);
+  }
+
+  const configContent = readZipText(zip, 'ssh/config', '');
+  const macroContent = validateMacroStoreContent(readZipText(zip, 'macros/macros.json', '{"macros":[]}'));
+
+  await ensureSshDir();
+  await fsp.writeFile(getConfigPath(), configContent, { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    await fsp.chmod(getConfigPath(), 0o600).catch(() => undefined);
+  }
+
+  const macroStorePath = getMacroStorePath();
+  await fsp.mkdir(path.dirname(macroStorePath), { recursive: true });
+  await fsp.writeFile(macroStorePath, macroContent);
+
+  return {
+    ok: true,
+    canceled: false,
+    extension: FULL_BACKUP_EXTENSION,
+    path: backupPath,
+    restored: ['~/.ssh/config', 'macros.json'],
+    message: '백업 파일을 복원했습니다.',
+  };
+}
+
+async function exportMacroFile(macro) {
+  const normalized = normalizeMacro(macro || {});
+  const defaultPath = path.join(app.getPath('downloads'), `${sanitizeFileName(normalized.name, 'macro')}.${MACRO_FILE_EXTENSION}`);
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: '매크로 파일 저장',
+    defaultPath,
+    filters: [{ name: 'Remote Management Macro', extensions: [MACRO_FILE_EXTENSION] }],
+  });
+
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true, extension: MACRO_FILE_EXTENSION, message: '매크로 다운로드를 취소했습니다.' };
+  }
+
+  const savePath = ensureExtension(result.filePath, MACRO_FILE_EXTENSION);
+  await fsp.writeFile(savePath, JSON.stringify(macroFilePayload(normalized), null, 2));
+  return {
+    ok: true,
+    canceled: false,
+    extension: MACRO_FILE_EXTENSION,
+    path: savePath,
+    macro: normalized,
+    message: '매크로 파일을 저장했습니다.',
+  };
+}
+
+async function importMacroFile() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '매크로 파일 업로드',
+    properties: ['openFile'],
+    filters: [{ name: 'Remote Management Macro', extensions: [MACRO_FILE_EXTENSION] }],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return { ok: false, canceled: true, extension: MACRO_FILE_EXTENSION, message: '매크로 업로드를 취소했습니다.' };
+  }
+
+  const filePath = result.filePaths[0];
+  const payload = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+  if (payload.magic !== MACRO_FILE_MAGIC || !payload.macro) {
+    throw new Error(`.${MACRO_FILE_EXTENSION} 매크로 파일이 아니거나 지원하지 않는 형식입니다.`);
+  }
+
+  const macro = normalizeImportedMacro(payload.macro);
+  const macros = await loadMacros();
+  const index = macros.findIndex((item) => item.id === macro.id);
+  if (index >= 0) {
+    macros[index] = macro;
+  } else {
+    macros.push(macro);
+  }
+  const nextMacros = await persistMacros(macros);
+
+  return {
+    ok: true,
+    canceled: false,
+    extension: MACRO_FILE_EXTENSION,
+    path: filePath,
+    macro,
+    macros: nextMacros,
+    message: index >= 0 ? '매크로 파일을 기존 항목에 반영했습니다.' : '매크로 파일을 업로드했습니다.',
+  };
+}
+
+async function runMacroWithSsh2(alias, host, password, macro, emit = () => undefined) {
   const steps = [];
 
   await runSsh2Session(host, password, async (conn) => {
@@ -1278,16 +1735,24 @@ async function runMacroWithSsh2(alias, host, password, macro) {
 
       const uploadKind = await getLocalUploadKind(upload.localPath);
       const remotePath = await normalizeRemotePath(conn, upload.remotePath);
+      const label = `Upload ${uploadKind} ${path.basename(upload.localPath)}`;
+      const command = `sftp put${uploadKind === 'directory' ? ' -r' : ''} ${upload.localPath} ${remotePath}`;
       const startedAt = Date.now();
-      const uploadResult = await uploadPathWithSsh2(conn, upload.localPath, remotePath, uploadKind);
-      steps.push({
-        label: `Upload ${uploadKind} ${path.basename(upload.localPath)}`,
-        command: `sftp put${uploadKind === 'directory' ? ' -r' : ''} ${upload.localPath} ${remotePath}`,
+      emit({ type: 'step-start', label, command });
+      const uploadResult = await uploadPathWithSsh2(conn, upload.localPath, remotePath, uploadKind, {
+        onStdout: (data) => emit({ type: 'stdout', label, data }),
+        onStderr: (data) => emit({ type: 'stderr', label, data }),
+      });
+      const step = {
+        label,
+        command,
         code: uploadResult.ok ? 0 : 1,
         stdout: uploadResult.stdout,
         stderr: uploadResult.stderr,
         durationMs: Date.now() - startedAt,
-      });
+      };
+      steps.push(step);
+      emit({ type: 'step-end', label, step });
       if (!uploadResult.ok) {
         return;
       }
@@ -1297,7 +1762,14 @@ async function runMacroWithSsh2(alias, host, password, macro) {
       return;
     }
 
-    steps.push(await execWithSsh2(conn, `Run ${macro.name}`, 'bash -s', macro.script || ''));
+    const label = `Run ${macro.name}`;
+    emit({ type: 'step-start', label, command: 'bash -s' });
+    const step = await execWithSsh2(conn, label, 'bash -s', macro.script || '', {
+      onStdout: (data) => emit({ type: 'stdout', label, data }),
+      onStderr: (data) => emit({ type: 'stderr', label, data }),
+    });
+    steps.push(step);
+    emit({ type: 'step-end', label, step });
   });
 
   return {
@@ -1308,7 +1780,7 @@ async function runMacroWithSsh2(alias, host, password, macro) {
   };
 }
 
-async function runMacro(payload) {
+async function runMacro(payload, webContents) {
   const { alias, host, password } = await resolveRuntimeTarget(payload);
   const macroId = String(payload?.macroId || '');
   const macros = await loadMacros();
@@ -1316,42 +1788,167 @@ async function runMacro(payload) {
   if (!macro) {
     throw new Error('실행할 매크로를 찾을 수 없습니다.');
   }
+  const runId = String(payload?.runId || crypto.randomUUID());
+  const emit = createRunEmitter(webContents, runId, alias, 'macro');
 
-  if (password) {
-    return runMacroWithSsh2(alias, host, password, macro);
+  emit({ type: 'start', title: `매크로 실행: ${macro.name}`, message: `${alias}에서 ${macro.name} 매크로를 실행합니다.` });
+
+  try {
+    if (password) {
+      const result = await runMacroWithSsh2(alias, host, password, macro, emit);
+      emit({ type: 'done', result, message: result.ok ? '매크로 실행 완료' : '매크로 실행 실패' });
+      return result;
+    }
+
+    const steps = [];
+    for (const upload of macro.uploads || []) {
+      if (!upload.localPath || !upload.remotePath) {
+        throw new Error('업로드 항목에는 로컬 파일과 원격 경로가 모두 필요합니다.');
+      }
+      if (!(await exists(upload.localPath))) {
+        throw new Error(`업로드할 파일을 찾을 수 없습니다: ${upload.localPath}`);
+      }
+
+      const uploadKind = await getLocalUploadKind(upload.localPath);
+      const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS];
+      if (uploadKind === 'directory') {
+        args.push('-r');
+      }
+      args.push(upload.localPath, `${alias}:${shellQuote(upload.remotePath)}`);
+      const label = `Upload ${uploadKind} ${path.basename(upload.localPath)}`;
+      emit({ type: 'step-start', label, command: formatCommand('scp', args) });
+      const step = await runCommand('scp', args, {
+        onStdout: (data) => emit({ type: 'stdout', label, data }),
+        onStderr: (data) => emit({ type: 'stderr', label, data }),
+      });
+      const labeledStep = { label, ...step };
+      steps.push(labeledStep);
+      emit({ type: 'step-end', label, step: labeledStep });
+      if (step.code !== 0) {
+        const result = { ok: false, hostAlias: alias, macro, steps };
+        emit({ type: 'done', result, message: '업로드 실패' });
+        return result;
+      }
+    }
+
+    const label = `Run ${macro.name}`;
+    const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'bash -s'];
+    emit({ type: 'step-start', label, command: formatCommand('ssh', args) });
+    const sshStep = await runCommand('ssh', args, {
+      stdin: macro.script || '',
+      onStdout: (data) => emit({ type: 'stdout', label, data }),
+      onStderr: (data) => emit({ type: 'stderr', label, data }),
+    });
+    const labeledSshStep = { label, ...sshStep };
+    steps.push(labeledSshStep);
+    emit({ type: 'step-end', label, step: labeledSshStep });
+
+    const result = {
+      ok: steps.every((step) => step.code === 0),
+      hostAlias: alias,
+      macro,
+      steps,
+    };
+    emit({ type: 'done', result, message: result.ok ? '매크로 실행 완료' : '매크로 실행 실패' });
+    return result;
+  } catch (error) {
+    emit({ type: 'error', title: `매크로 실행: ${macro.name}`, message: error.message || String(error) });
+    throw error;
+  }
+}
+
+function sendTerminalStatus(webContents, sessionId, status, message = '') {
+  if (!webContents?.isDestroyed?.()) {
+    webContents.send('terminal:status', { sessionId, status, message });
+  }
+}
+
+function sendTerminalData(webContents, sessionId, data) {
+  if (!webContents?.isDestroyed?.()) {
+    webContents.send('terminal:data', { sessionId, data });
+  }
+}
+
+function closeTerminalSession(sessionId, status = 'disconnected', message = '') {
+  const session = terminalSessions.get(sessionId);
+  if (!session) {
+    return false;
   }
 
-  const steps = [];
-  for (const upload of macro.uploads || []) {
-    if (!upload.localPath || !upload.remotePath) {
-      throw new Error('업로드 항목에는 로컬 파일과 원격 경로가 모두 필요합니다.');
-    }
-    if (!(await exists(upload.localPath))) {
-      throw new Error(`업로드할 파일을 찾을 수 없습니다: ${upload.localPath}`);
-    }
-
-    const uploadKind = await getLocalUploadKind(upload.localPath);
-    const args = ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS];
-    if (uploadKind === 'directory') {
-      args.push('-r');
-    }
-    args.push(upload.localPath, `${alias}:${shellQuote(upload.remotePath)}`);
-    const step = await runCommand('scp', args);
-    steps.push({ label: `Upload ${path.basename(upload.localPath)}`, ...step });
-    if (step.code !== 0) {
-      return { ok: false, hostAlias: alias, macro, steps };
-    }
+  terminalSessions.delete(sessionId);
+  try {
+    session.stream.end();
+  } catch {
+    // Best-effort cleanup for already closed shells.
   }
+  closeSsh2Connection(session.conn);
+  sendTerminalStatus(session.webContents, sessionId, status, message);
+  return true;
+}
 
-  const sshStep = await runCommand('ssh', ['-F', getConfigPath(), ...OPENSSH_NON_INTERACTIVE_OPTIONS, alias, 'bash -s'], { stdin: macro.script || '' });
-  steps.push({ label: `Run ${macro.name}`, ...sshStep });
+function closeAllTerminalSessions() {
+  [...terminalSessions.keys()].forEach((sessionId) => closeTerminalSession(sessionId, 'disconnected', '애플리케이션 종료'));
+}
 
-  return {
-    ok: steps.every((step) => step.code === 0),
-    hostAlias: alias,
-    macro,
-    steps,
-  };
+async function startTerminal(event, payload) {
+  const { alias, host, password } = await resolveRuntimeTarget(payload);
+  const sessionId = crypto.randomUUID();
+  const webContents = event.sender;
+  const conn = await connectWithSsh2(host, password);
+  const cols = Math.max(20, Number(payload?.cols || 120));
+  const rows = Math.max(8, Number(payload?.rows || 32));
+
+  return new Promise((resolve, reject) => {
+    conn.shell({ term: 'xterm-256color', cols, rows }, (error, stream) => {
+      if (error) {
+        closeSsh2Connection(conn);
+        reject(error);
+        return;
+      }
+
+      terminalSessions.set(sessionId, { conn, stream, webContents });
+      sendTerminalStatus(webContents, sessionId, 'connected', `${alias} 연결됨`);
+
+      stream
+        .on('data', (chunk) => sendTerminalData(webContents, sessionId, chunk.toString()))
+        .on('close', () => closeTerminalSession(sessionId, 'disconnected', `${alias} 연결 종료`))
+        .on('error', (streamError) => closeTerminalSession(sessionId, 'error', streamError.message));
+
+      stream.stderr?.on?.('data', (chunk) => sendTerminalData(webContents, sessionId, chunk.toString()));
+      conn.on('error', (connError) => closeTerminalSession(sessionId, 'error', connError.message));
+      conn.on('close', () => closeTerminalSession(sessionId, 'disconnected', `${alias} 연결 종료`));
+
+      resolve({ sessionId, hostAlias: alias });
+    });
+  });
+}
+
+async function writeTerminal(payload = {}) {
+  const sessionId = String(payload.sessionId || '');
+  const data = String(payload.data || '');
+  const session = terminalSessions.get(sessionId);
+  if (!session) {
+    throw new Error('활성 터미널 세션을 찾을 수 없습니다.');
+  }
+  session.stream.write(data);
+  return { ok: true };
+}
+
+async function resizeTerminal(payload = {}) {
+  const sessionId = String(payload.sessionId || '');
+  const cols = Math.max(20, Number(payload.cols || 120));
+  const rows = Math.max(8, Number(payload.rows || 32));
+  const session = terminalSessions.get(sessionId);
+  if (!session) {
+    return { ok: false };
+  }
+  session.stream.setWindow(rows, cols, 0, 0);
+  return { ok: true };
+}
+
+async function stopTerminal(payload = {}) {
+  const sessionId = String(payload.sessionId || '');
+  return { ok: closeTerminalSession(sessionId, 'disconnected', '사용자가 연결을 종료했습니다.') };
 }
 
 async function selectFiles() {
@@ -1378,17 +1975,28 @@ async function selectUploadPaths() {
 function registerIpcHandlers() {
   ipcMain.handle('ssh:readConfig', readConfig);
   ipcMain.handle('ssh:saveConfig', (_event, payload) => saveConfig(payload));
+  ipcMain.handle('ssh:readRawConfig', readRawConfig);
+  ipcMain.handle('ssh:saveRawConfig', (_event, payload) => saveRawConfig(payload));
   ipcMain.handle('ssh:getKeyStatus', getKeyStatus);
   ipcMain.handle('ssh:generateKey', (_event, payload) => generateKey(payload));
   ipcMain.handle('ssh:deleteKey', deleteKey);
-  ipcMain.handle('ssh:testConnection', (_event, payload) => testConnection(payload));
+  ipcMain.handle('ssh:testConnection', (event, payload) => testConnection(payload, event.sender));
+  ipcMain.handle('ssh:testHostStatuses', (_event, payload) => testHostStatuses(payload));
   ipcMain.handle('ssh:inspectAuthorizedKeys', (_event, payload) => inspectAuthorizedKeys(payload));
   ipcMain.handle('ssh:patchAuthorizedKey', (_event, payload) => patchAuthorizedKey(payload));
   ipcMain.handle('ssh:deleteAuthorizedKey', (_event, payload) => deleteAuthorizedKey(payload));
   ipcMain.handle('macro:list', loadMacros);
   ipcMain.handle('macro:save', (_event, macro) => saveMacro(macro));
   ipcMain.handle('macro:delete', (_event, macroId) => deleteMacro(macroId));
-  ipcMain.handle('macro:run', (_event, payload) => runMacro(payload));
+  ipcMain.handle('macro:run', (event, payload) => runMacro(payload, event.sender));
+  ipcMain.handle('macro:export', (_event, macro) => exportMacroFile(macro));
+  ipcMain.handle('macro:import', importMacroFile);
+  ipcMain.handle('backup:create', createFullBackup);
+  ipcMain.handle('backup:restore', restoreFullBackup);
+  ipcMain.handle('terminal:start', (event, payload) => startTerminal(event, payload));
+  ipcMain.handle('terminal:write', (_event, payload) => writeTerminal(payload));
+  ipcMain.handle('terminal:resize', (_event, payload) => resizeTerminal(payload));
+  ipcMain.handle('terminal:stop', (_event, payload) => stopTerminal(payload));
   ipcMain.handle('dialog:selectFiles', selectFiles);
   ipcMain.handle('dialog:selectDirectories', selectDirectories);
   ipcMain.handle('dialog:selectUploadPaths', selectUploadPaths);
@@ -1415,6 +2023,8 @@ function createWindow() {
   } else {
     mainWindow.loadURL('http://127.0.0.1:4200');
   }
+
+  mainWindow.on('closed', closeAllTerminalSessions);
 }
 
 app.whenReady().then(() => {
@@ -1429,6 +2039,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  closeAllTerminalSessions();
   if (process.platform !== 'darwin') {
     app.quit();
   }

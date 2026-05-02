@@ -3,6 +3,6 @@
   min-height: 100dvh;
 }
 
-textarea {
+textarea:not(.resize-none) {
   resize: vertical;
 }
