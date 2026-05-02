@@ -1,0 +1,683 @@
+<main class="h-screen overflow-hidden bg-slate-50 text-slate-950">
+  <section
+    class="grid h-screen overflow-hidden"
+    [ngClass]="workspaceMode === 'settings' ? 'grid-cols-[220px_minmax(0,1fr)]' : 'grid-cols-[300px_minmax(0,1fr)]'"
+  >
+    @if (workspaceMode === 'hosts') {
+    <aside class="h-screen overflow-hidden border-r border-slate-200 bg-white">
+      <div class="flex h-full min-h-0 flex-col">
+        <div class="border-b border-slate-200 px-2 py-2">
+          <div class="flex items-center gap-1.5">
+            <label class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-slate-300 bg-white px-2 text-slate-500">
+            <lucide-icon [img]="icons.search" size="14"></lucide-icon>
+            <input
+              class="min-w-0 flex-1 border-0 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+              [(ngModel)]="hostSearch"
+              placeholder="Host, IP, user 검색"
+            />
+            </label>
+            <button
+              type="button"
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              title="새로고침"
+              [disabled]="busy"
+              (click)="refreshAll()"
+            >
+              <lucide-icon [img]="icons.refresh" size="15"></lucide-icon>
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white hover:bg-slate-700"
+              title="Host 추가"
+              (click)="newHost()"
+            >
+              <lucide-icon [img]="icons.plus" size="16"></lucide-icon>
+            </button>
+          </div>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
+          @if (initializing) {
+            <div class="space-y-1.5">
+              @for (item of [1, 2, 3, 4, 5, 6, 7, 8]; track item) {
+                <div class="h-12 animate-pulse rounded-md bg-slate-100"></div>
+              }
+            </div>
+          } @else if (startupError) {
+            <div class="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+              <p class="font-semibold">초기 로딩 실패</p>
+              <p class="mt-1 text-xs">{{ startupError }}</p>
+            </div>
+          } @else {
+          @for (host of filteredHosts; track host.id) {
+            <div
+              role="button"
+              tabindex="0"
+              draggable="true"
+              class="mb-1 flex h-8 w-full cursor-grab items-center rounded-md border px-2 text-left transition active:cursor-grabbing"
+              [class.border-emerald-500]="host.id === selectedHostId"
+              [class.bg-emerald-50]="host.id === selectedHostId"
+              [class.border-slate-200]="host.id !== selectedHostId"
+              [class.border-slate-900]="host.id === dragOverHostId"
+              [class.opacity-50]="host.id === draggedHostId"
+              [class.hover:border-slate-300]="host.id !== dragOverHostId"
+              [class.hover:bg-slate-50]="host.id !== selectedHostId"
+              (click)="selectHost(host)"
+              (keydown.enter)="selectHost(host)"
+              (keydown.space)="selectHost(host)"
+              (dragstart)="onHostDragStart(host, $event)"
+              (dragover)="onHostDragOver(host, $event)"
+              (drop)="onHostDrop(host, $event)"
+              (dragend)="onHostDragEnd()"
+            >
+              <span class="min-w-0 flex-1 truncate text-sm font-medium text-slate-950">
+                {{ host.alias || host.hostPatterns }}
+              </span>
+              @if (host.hostName) {
+                <span class="ml-2 max-w-28 shrink-0 truncate text-[11px] text-slate-400">{{ host.hostName }}</span>
+              }
+            </div>
+          } @empty {
+            <div class="rounded-md border border-dashed border-slate-300 p-4 text-center">
+              <p class="text-sm font-medium text-slate-700">{{ hostSearch ? '검색 결과 없음' : '저장된 Host 없음' }}</p>
+              <button type="button" class="mt-3 rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white" (click)="newHost()">
+                첫 Host 추가
+              </button>
+            </div>
+          }
+          }
+        </div>
+      </div>
+    </aside>
+    } @else {
+      <aside class="h-screen overflow-hidden border-r border-slate-200 bg-white">
+        <div class="flex h-full min-h-0 flex-col p-2">
+          <div class="border-b border-slate-200 px-2 py-3">
+            <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">전역 설정</p>
+          </div>
+          <nav class="mt-2 space-y-1">
+            <button
+              type="button"
+              class="flex h-9 w-full items-center gap-2 rounded-md px-3 text-sm font-medium"
+              [ngClass]="activeSettingsPanel === 'keys' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'"
+              (click)="setSettingsPanel('keys')"
+            >
+              <lucide-icon [img]="icons.keyRound" size="16"></lucide-icon>
+              키 관리
+            </button>
+            <button
+              type="button"
+              class="flex h-9 w-full items-center gap-2 rounded-md px-3 text-sm font-medium"
+              [ngClass]="activeSettingsPanel === 'macros' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'"
+              (click)="setSettingsPanel('macros')"
+            >
+              <lucide-icon [img]="icons.terminal" size="16"></lucide-icon>
+              매크로
+            </button>
+          </nav>
+        </div>
+      </aside>
+    }
+
+    <section class="min-w-0 overflow-hidden">
+      <div class="border-b border-slate-200 bg-white px-5 py-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            @if (workspaceMode === 'hosts') {
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
+                [ngClass]="activePanel === 'host' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                (click)="setPanel('host')"
+              >
+                <lucide-icon [img]="icons.pencil" size="16"></lucide-icon>
+                Host 편집
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
+                [ngClass]="activePanel === 'execute' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                (click)="setPanel('execute')"
+              >
+                <lucide-icon [img]="icons.play" size="16"></lucide-icon>
+                실행
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
+                [ngClass]="activePanel === 'pubkey' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                (click)="setPanel('pubkey')"
+              >
+                <lucide-icon [img]="icons.shield" size="16"></lucide-icon>
+                Public Key
+              </button>
+            } @else {
+              <span class="text-sm font-semibold text-slate-800">전역 설정</span>
+            }
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            (click)="workspaceMode === 'settings' ? closeSettings() : openSettings('keys')"
+          >
+            <lucide-icon [img]="workspaceMode === 'settings' ? icons.pencil : icons.settings" size="16"></lucide-icon>
+            {{ workspaceMode === 'settings' ? 'Host 관리' : '설정' }}
+          </button>
+        </div>
+      </div>
+
+      <div class="h-[calc(100dvh-50px)] overflow-y-auto p-5">
+        @if (workspaceMode === 'hosts' && activePanel === 'host') {
+          <div class="mx-auto max-w-5xl">
+            <div class="mb-4 flex items-center justify-between">
+              <div>
+                <h2 class="text-xl font-semibold">Host 편집</h2>
+                <p class="mt-1 text-sm text-slate-500">Host 설정만 관리합니다. 키와 매크로는 전역 설정을 사용합니다.</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100"
+                  (click)="newHost()"
+                >
+                  <lucide-icon [img]="icons.plus" size="16"></lucide-icon>
+                  새 Host
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  [disabled]="busy"
+                  (click)="saveHost()"
+                >
+                  <lucide-icon [img]="icons.save" size="16"></lucide-icon>
+                  저장
+                </button>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-slate-200 bg-white p-5">
+              <div class="grid grid-cols-2 gap-4">
+                <label class="col-span-2 block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Host 패턴</span>
+                  <input
+                    class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                    [(ngModel)]="editingHost.hostPatterns"
+                    placeholder="prod-web prod-web-*"
+                  />
+                </label>
+
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">HostName</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.hostName" placeholder="192.168.0.10" />
+                </label>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">User</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.user" placeholder="ubuntu" />
+                </label>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Port</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.port" placeholder="22" />
+                </label>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">IdentityFile</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.identityFile" placeholder="~/.ssh/id_rsa" />
+                </label>
+                <div class="relative block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">ProxyJump</span>
+                  <button
+                    type="button"
+                    class="mt-1 flex h-10 w-full items-center justify-between gap-2 rounded-md border border-slate-300 bg-white px-3 text-left text-sm outline-none hover:bg-slate-50 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                    (click)="toggleProxyJumpDropdown()"
+                  >
+                    <span class="min-w-0 truncate" [class.text-slate-400]="!editingHost.proxyJump">{{ selectedProxyJumpLabel }}</span>
+                    <lucide-icon [img]="icons.search" size="14" class="shrink-0 text-slate-400"></lucide-icon>
+                  </button>
+                  @if (proxyJumpDropdownOpen) {
+                    <div class="absolute z-20 mt-1 w-full rounded-md border border-slate-200 bg-white p-2 shadow-lg">
+                      <label class="flex h-9 items-center gap-2 rounded-md border border-slate-300 px-2 text-slate-500">
+                        <lucide-icon [img]="icons.search" size="14"></lucide-icon>
+                        <input
+                          class="min-w-0 flex-1 border-0 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+                          [(ngModel)]="proxyJumpSearch"
+                          placeholder="ProxyJump host 검색"
+                        />
+                      </label>
+                      <div class="mt-2 max-h-56 overflow-y-auto">
+                        <button
+                          type="button"
+                          class="mb-1 flex h-9 w-full items-center rounded-md px-2 text-left text-sm hover:bg-slate-100"
+                          [class.bg-emerald-50]="!editingHost.proxyJump"
+                          [class.text-emerald-800]="!editingHost.proxyJump"
+                          (click)="setProxyJump('')"
+                        >
+                          설정안함
+                        </button>
+                        @for (host of filteredProxyJumpCandidates; track host.id) {
+                          <button
+                            type="button"
+                            class="mb-1 w-full rounded-md px-2 py-1.5 text-left hover:bg-slate-100"
+                            [class.bg-emerald-50]="editingHost.proxyJump === runnableAlias(host)"
+                            [class.text-emerald-800]="editingHost.proxyJump === runnableAlias(host)"
+                            (click)="setProxyJump(runnableAlias(host))"
+                          >
+                            <span class="block truncate text-sm font-medium">{{ runnableAlias(host) }}</span>
+                            <span class="block truncate text-[11px] text-slate-500">{{ hostSubtitle(host) }}</span>
+                          </button>
+                        } @empty {
+                          <div class="px-2 py-3 text-center text-xs text-slate-500">선택 가능한 Host 없음</div>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">ForwardAgent</span>
+                  <select class="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.forwardAgent">
+                    <option value="">설정 없음</option>
+                    <option value="yes">yes</option>
+                    <option value="no">no</option>
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">ServerAliveInterval</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.serverAliveInterval" placeholder="60" />
+                </label>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">StrictHostKeyChecking</span>
+                  <select class="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="editingHost.strictHostKeyChecking">
+                    <option value="">설정 없음</option>
+                    <option value="yes">yes</option>
+                    <option value="accept-new">accept-new</option>
+                    <option value="no">no</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="mt-5 flex justify-between">
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  [disabled]="busy || !selectedHost"
+                  (click)="deleteSelectedHost()"
+                >
+                  <lucide-icon [img]="icons.trash" size="16"></lucide-icon>
+                  삭제
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-4 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  [disabled]="busy"
+                  (click)="saveHost()"
+                >
+                  <lucide-icon [img]="icons.save" size="16"></lucide-icon>
+                  config 저장
+                </button>
+              </div>
+            </div>
+          </div>
+        }
+
+        @if (workspaceMode === 'hosts' && activePanel === 'execute') {
+          <div class="mx-auto flex h-full max-w-6xl flex-col">
+            <div class="shrink-0 rounded-lg border border-slate-200 bg-white p-4">
+              <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                <div class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Host</span>
+                  <div class="mt-1 flex h-10 w-full items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-sm text-slate-700">
+                    <span class="min-w-0 truncate font-medium">{{ selectedHostLabel }}</span>
+                    <span class="ml-2 min-w-0 truncate text-xs text-slate-500">{{ selectedHost ? hostSubtitle(selectedHost) : '' }}</span>
+                  </div>
+                </div>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">실행 비밀번호</span>
+                  <input
+                    class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                    type="password"
+                    [(ngModel)]="hostPassword"
+                    placeholder="필요할 때만 입력"
+                    autocomplete="off"
+                  />
+                </label>
+              </div>
+
+              <div class="mt-3 grid grid-cols-[160px_minmax(0,1fr)_160px] gap-2">
+                <button
+                  type="button"
+                  class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  [disabled]="busy || !selectedHost"
+                  (click)="testEditingHost()"
+                >
+                  <lucide-icon [img]="icons.play" size="16"></lucide-icon>
+                  접속 테스트
+                </button>
+                <div class="relative min-w-0">
+                  <button
+                    type="button"
+                    class="flex h-10 w-full items-center justify-between gap-2 rounded-md border border-slate-300 bg-white px-3 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    [disabled]="busy || macros.length === 0"
+                    (click)="toggleRunMacroDropdown()"
+                  >
+                    <span class="min-w-0 truncate" [class.text-slate-400]="!selectedRunMacroId">{{ selectedRunMacroLabel }}</span>
+                    <lucide-icon [img]="icons.search" size="14" class="shrink-0 text-slate-400"></lucide-icon>
+                  </button>
+                  @if (runMacroDropdownOpen) {
+                    <div class="absolute z-20 mt-1 w-full rounded-md border border-slate-200 bg-white p-2 shadow-lg">
+                      <label class="flex h-9 items-center gap-2 rounded-md border border-slate-300 px-2 text-slate-500">
+                        <lucide-icon [img]="icons.search" size="14"></lucide-icon>
+                        <input
+                          class="min-w-0 flex-1 border-0 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+                          [(ngModel)]="runMacroSearch"
+                          placeholder="매크로 검색"
+                        />
+                      </label>
+                      <div class="mt-2 max-h-56 overflow-y-auto">
+                        <button
+                          type="button"
+                          class="mb-1 flex h-9 w-full items-center rounded-md px-2 text-left text-sm hover:bg-slate-100"
+                          [class.bg-emerald-50]="!selectedRunMacroId"
+                          [class.text-emerald-800]="!selectedRunMacroId"
+                          (click)="setRunMacro('')"
+                        >
+                          전역 매크로 선택
+                        </button>
+                        @for (macro of filteredRunMacros; track macro.id) {
+                          <button
+                            type="button"
+                            class="mb-1 w-full rounded-md px-2 py-1.5 text-left hover:bg-slate-100"
+                            [class.bg-emerald-50]="selectedRunMacroId === macro.id"
+                            [class.text-emerald-800]="selectedRunMacroId === macro.id"
+                            (click)="setRunMacro(macro.id)"
+                          >
+                            <span class="block truncate text-sm font-medium">{{ macro.name }}</span>
+                            <span class="block truncate text-[11px] text-slate-500">{{ macro.description || '설명 없음' }}</span>
+                          </button>
+                        } @empty {
+                          <div class="px-2 py-3 text-center text-xs text-slate-500">검색 결과 없음</div>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  [disabled]="busy || !selectedHost || !selectedRunMacroId"
+                  (click)="runMacroFromEditor()"
+                >
+                  <lucide-icon [img]="icons.terminal" size="16"></lucide-icon>
+                  매크로 실행
+                </button>
+              </div>
+              <p class="mt-2 text-xs text-slate-500">비밀번호는 저장하지 않고 현재 요청에만 사용합니다. 비밀번호가 비어 있으면 로컬 OpenSSH 설정으로 실행합니다.</p>
+            </div>
+
+            <pre class="mt-4 min-h-0 flex-1 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-100">{{ executionLog }}</pre>
+          </div>
+        }
+
+        @if (workspaceMode === 'hosts' && activePanel === 'pubkey') {
+          <div class="mx-auto flex h-full max-w-6xl flex-col">
+            <div class="shrink-0 rounded-lg border border-slate-200 bg-white p-4">
+              <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                <div class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Host</span>
+                  <div class="mt-1 flex h-10 w-full items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-sm text-slate-700">
+                    <span class="min-w-0 truncate font-medium">{{ selectedHostLabel }}</span>
+                    <span class="ml-2 min-w-0 truncate text-xs text-slate-500">{{ selectedHost ? hostSubtitle(selectedHost) : '' }}</span>
+                  </div>
+                </div>
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">실행 비밀번호</span>
+                  <input
+                    class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                    type="password"
+                    [(ngModel)]="hostPassword"
+                    placeholder="필요할 때만 입력"
+                    autocomplete="off"
+                  />
+                </label>
+              </div>
+
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  [disabled]="busy || !selectedHost"
+                  (click)="inspectRemotePublicKeys()"
+                >
+                  <lucide-icon [img]="icons.search" size="16"></lucide-icon>
+                  등록 상태 확인
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  [disabled]="busy || !selectedHost"
+                  (click)="ensureRemotePublicKey()"
+                >
+                  <lucide-icon [img]="icons.shield" size="16"></lucide-icon>
+                  미등록 시 등록
+                </button>
+              </div>
+
+              <div class="mt-3 rounded-md border px-3 py-2 text-sm" [ngClass]="remoteKeyStatus?.registered ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-slate-50 text-slate-600'">
+                @if (remoteKeyStatus) {
+                  {{ remoteKeyStatus.registered ? '현재 id_rsa.pub가 원격 서버에 등록되어 있습니다.' : '현재 id_rsa.pub가 원격 서버에 등록되어 있지 않습니다.' }}
+                } @else {
+                  원격 서버의 public key 등록 상태를 아직 확인하지 않았습니다.
+                }
+              </div>
+            </div>
+
+            <div class="mt-4 grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4">
+              <div class="min-h-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div class="border-b border-slate-200 px-4 py-3">
+                  <p class="text-sm font-semibold">원격 authorized_keys</p>
+                </div>
+                <div class="h-[calc(100%-45px)] overflow-y-auto p-2">
+                  @for (key of remoteAuthorizedKeys; track key.id) {
+                    <div class="mb-2 rounded-md border border-slate-200 p-3">
+                      <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                          <p class="truncate text-sm font-medium text-slate-900">{{ key.comment || key.keyType }}</p>
+                          <p class="mt-1 truncate font-mono text-[11px] text-slate-500">{{ key.fingerprint || key.keyBlob }}</p>
+                          @if (key.matchesLocal) {
+                            <p class="mt-1 text-xs font-medium text-emerald-700">현재 로컬 public key</p>
+                          }
+                        </div>
+                        <button
+                          type="button"
+                          class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          [disabled]="busy"
+                          (click)="deleteRemotePublicKey(key)"
+                        >
+                          <lucide-icon [img]="icons.trash" size="14"></lucide-icon>
+                          삭제
+                        </button>
+                      </div>
+                    </div>
+                  } @empty {
+                    <div class="rounded-md border border-dashed border-slate-300 p-4 text-center text-sm text-slate-500">
+                      원격 public key 목록이 없습니다.
+                    </div>
+                  }
+                </div>
+              </div>
+
+              <pre class="min-h-0 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-100">{{ remoteKeyLog }}</pre>
+            </div>
+          </div>
+        }
+
+        @if (workspaceMode === 'settings' && activeSettingsPanel === 'keys') {
+          <div class="mx-auto max-w-4xl">
+            <h2 class="text-xl font-semibold">전역 id_rsa 키 관리</h2>
+            <p class="mt-1 text-sm text-slate-500">Host별 키가 아니라 {{ keyStatus?.sshDir || '~/.ssh' }} 기준의 공용 id_rsa/id_rsa.pub를 관리합니다.</p>
+
+            <div class="mt-5 grid gap-4 md:grid-cols-2">
+              <div class="rounded-lg border border-slate-200 bg-white p-5">
+                <div class="flex items-center gap-3">
+                  <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                    <lucide-icon [img]="icons.keyRound" size="20"></lucide-icon>
+                  </div>
+                  <div>
+                    <p class="text-sm font-semibold">키 상태</p>
+                    <p class="text-xs text-slate-500">
+                      {{ keyStatus?.privateExists && keyStatus?.publicExists ? '사용 가능' : '키 없음 또는 일부 누락' }}
+                    </p>
+                  </div>
+                </div>
+                <dl class="mt-5 space-y-3 text-sm">
+                  <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Private</dt>
+                    <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ keyStatus?.privateKeyPath }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Public</dt>
+                    <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ keyStatus?.publicKeyPath }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Fingerprint</dt>
+                    <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ keyStatus?.fingerprint || '없음' }}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div class="rounded-lg border border-slate-200 bg-white p-5">
+                <label class="block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Bits</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm" type="number" [(ngModel)]="keyBits" />
+                </label>
+                <label class="mt-4 block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Comment</span>
+                  <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm" [(ngModel)]="keyComment" />
+                </label>
+                <div class="mt-5 flex flex-wrap gap-2">
+                  <button type="button" class="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50" [disabled]="busy" (click)="generateKey(false)">
+                    <lucide-icon [img]="icons.plus" size="16"></lucide-icon>
+                    신규 발급
+                  </button>
+                  <button type="button" class="inline-flex h-9 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50" [disabled]="busy" (click)="generateKey(true)">
+                    <lucide-icon [img]="icons.rotate" size="16"></lucide-icon>
+                    재발급
+                  </button>
+                  <button type="button" class="inline-flex h-9 items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50" [disabled]="busy" (click)="deleteKey()">
+                    <lucide-icon [img]="icons.trash" size="16"></lucide-icon>
+                    삭제
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <pre class="mt-4 max-h-44 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-4 text-xs text-slate-100">{{ keyStatus?.publicKey || 'public key 없음' }}</pre>
+          </div>
+        }
+
+        @if (workspaceMode === 'settings' && activeSettingsPanel === 'macros') {
+          <div class="mx-auto max-w-6xl">
+            <div class="mb-4 flex items-center justify-between">
+              <div>
+                <h2 class="text-xl font-semibold">전역 매크로 관리</h2>
+                <p class="mt-1 text-sm text-slate-500">매크로는 Host에 묶이지 않고 전역으로 저장되며, 각 Host에서 선택해 실행합니다.</p>
+              </div>
+              <button type="button" class="inline-flex h-9 items-center gap-2 rounded-md bg-slate-900 px-3 text-sm font-medium text-white hover:bg-slate-700" (click)="newMacro()">
+                <lucide-icon [img]="icons.plus" size="16"></lucide-icon>
+                새 매크로
+              </button>
+            </div>
+
+            <div class="grid grid-cols-[260px_minmax(0,1fr)] gap-4">
+              <div class="rounded-lg border border-slate-200 bg-white p-2">
+                @for (macro of macros; track macro.id) {
+                  <button
+                    type="button"
+                    class="mb-1 w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-100"
+                    [class.bg-emerald-50]="macro.id === selectedMacroId"
+                    [class.text-emerald-800]="macro.id === selectedMacroId"
+                    (click)="selectMacro(macro)"
+                  >
+                    <span class="block truncate font-medium">{{ macro.name }}</span>
+                    <span class="block truncate text-xs text-slate-500">{{ macro.description || '설명 없음' }}</span>
+                  </button>
+                } @empty {
+                  <div class="p-4 text-center text-sm text-slate-500">등록된 매크로 없음</div>
+                }
+              </div>
+
+              <div class="rounded-lg border border-slate-200 bg-white p-5">
+                <div class="grid grid-cols-2 gap-4">
+                  <label class="block">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Name</span>
+                    <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="macroDraft.name" placeholder="deploy-api" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Description</span>
+                    <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="macroDraft.description" placeholder="배포 전 파일 업로드 후 재시작" />
+                  </label>
+                </div>
+
+                <div class="mt-5">
+                  <div class="mb-2 flex items-center justify-between">
+                    <h3 class="text-sm font-semibold">업로드 파일</h3>
+                    <button type="button" class="inline-flex h-8 items-center gap-2 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100" (click)="addUpload()">
+                      <lucide-icon [img]="icons.fileUp" size="14"></lucide-icon>
+                      추가
+                    </button>
+                  </div>
+                  <div class="space-y-2">
+                    @for (upload of macroDraft.uploads; track $index; let index = $index) {
+                      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_88px] gap-2">
+                        <div class="flex min-w-0">
+                          <input class="h-10 min-w-0 flex-1 rounded-l-md border border-slate-300 px-3 text-xs" [(ngModel)]="upload.localPath" placeholder="/local/file-or-folder" />
+                          <button type="button" class="inline-flex h-10 w-10 items-center justify-center rounded-r-md border border-l-0 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100" title="파일 또는 폴더 선택" (click)="chooseUploadPath(upload)">
+                            <lucide-icon [img]="icons.folderOpen" size="15"></lucide-icon>
+                          </button>
+                        </div>
+                        <input class="h-10 min-w-0 rounded-md border border-slate-300 px-3 text-xs" [(ngModel)]="upload.remotePath" placeholder="/tmp/upload-path" />
+                        <button type="button" class="inline-flex h-10 items-center justify-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 text-xs font-medium text-rose-700 hover:bg-rose-100" (click)="removeUpload(index)">
+                          <lucide-icon [img]="icons.x" size="14"></lucide-icon>
+                          삭제
+                        </button>
+                      </div>
+                    } @empty {
+                      <div class="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-500">업로드 없이 스크립트만 실행됩니다.</div>
+                    }
+                  </div>
+                </div>
+
+                <label class="mt-5 block">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Shell Script</span>
+                  <textarea class="mt-1 min-h-72 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="macroDraft.script" spellcheck="false"></textarea>
+                </label>
+
+                <div class="mt-5 flex justify-between">
+                  <button type="button" class="inline-flex h-9 items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50" [disabled]="busy || selectedMacroId === 'new'" (click)="deleteMacro()">
+                    <lucide-icon [img]="icons.trash" size="16"></lucide-icon>
+                    삭제
+                  </button>
+                  <button type="button" class="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-4 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50" [disabled]="busy" (click)="saveMacro()">
+                    <lucide-icon [img]="icons.save" size="16"></lucide-icon>
+                    매크로 저장
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        }
+
+      </div>
+    </section>
+  </section>
+
+  @if (toast) {
+    <div class="fixed bottom-5 right-5 max-w-xl rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 shadow-lg">
+      {{ toast }}
+    </div>
+  }
+
+  @if (busy) {
+    <div class="fixed left-5 bottom-5 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow">
+      <span class="h-2 w-2 animate-pulse rounded-full bg-emerald-500"></span>
+      {{ runningLabel || '작업 중' }}
+    </div>
+  }
+</main>

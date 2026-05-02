@@ -1,0 +1,41 @@
+{
+  "name": "remote-mgmt",
+  "version": "0.0.0",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build --base-href ./",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test",
+    "electron:dev": "concurrently -k \"ng serve --host 127.0.0.1 --port 4200\" \"wait-on http://127.0.0.1:4200 && electron .\"",
+    "electron:preview": "npm run build && electron ."
+  },
+  "private": true,
+  "packageManager": "npm@11.9.0",
+  "dependencies": {
+    "@angular/common": "^21.2.0",
+    "@angular/compiler": "^21.2.0",
+    "@angular/core": "^21.2.0",
+    "@angular/forms": "^21.2.0",
+    "@angular/platform-browser": "^21.2.0",
+    "@angular/router": "^21.2.0",
+    "lucide-angular": "^1.0.0",
+    "rxjs": "~7.8.0",
+    "ssh2": "^1.17.0",
+    "tslib": "^2.3.0"
+  },
+  "devDependencies": {
+    "@angular/build": "^21.2.9",
+    "@angular/cli": "^21.2.9",
+    "@angular/compiler-cli": "^21.2.0",
+    "@tailwindcss/postcss": "^4.2.4",
+    "@types/node": "^25.6.0",
+    "concurrently": "^9.2.1",
+    "electron": "^41.5.0",
+    "prettier": "^3.8.1",
+    "tailwindcss": "^4.2.4",
+    "typescript": "~5.9.2",
+    "wait-on": "^9.0.5"
+  }
+}
