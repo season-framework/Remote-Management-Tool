@@ -1,6 +1,6 @@
 {
   "name": "remote-mgmt",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "main": "electron/main.cjs",
   "scripts": {
     "ng": "ng",
@@ -40,17 +40,17 @@
       "target": [
         {
           "target": "dmg",
-            "arch": [
-              "arm64",
-              "x64"
-            ]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         },
         {
           "target": "zip",
-            "arch": [
-              "arm64",
-              "x64"
-            ]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         }
       ],
       "identity": "-"

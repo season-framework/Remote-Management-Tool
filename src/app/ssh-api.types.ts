@@ -67,6 +67,13 @@ export interface AppInfo {
   userDataPath: string;
 }
 
+export interface CodexConfigResult {
+  ok: boolean;
+  changed: boolean;
+  configPath: string;
+  message: string;
+}
+
 export interface CommandStep {
   label: string;
   command: string;
@@ -223,6 +230,7 @@ export interface TerminalEvent {
 
 export interface SshManagerApi {
   getAppInfo(): Promise<AppInfo>;
+  configureCodexRemoteConnections(): Promise<CodexConfigResult>;
   readConfig(): Promise<SshConfigState>;
   saveConfig(payload: Pick<SshConfigState, 'rawPreamble' | 'rawTail' | 'hosts'>): Promise<SshConfigState>;
   readRawConfig(): Promise<RawSshConfig>;

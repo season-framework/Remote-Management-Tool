@@ -74,12 +74,90 @@ function getMacroStorePath() {
   return path.join(app.getPath('userData'), 'macros.json');
 }
 
+function getCodexConfigPath() {
+  return path.join(getHomeDir(), '.codex', 'config.toml');
+}
+
 function getAppInfo() {
   return {
     title: APP_TITLE,
     version: app.getVersion(),
     platform: process.platform,
     userDataPath: app.getPath('userData'),
+  };
+}
+
+function ensureCodexRemoteConnectionsConfig(content) {
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+  const headerPattern = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/;
+  let featuresStart = -1;
+  let featuresEnd = lines.length;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(headerPattern);
+    if (!match) {
+      continue;
+    }
+    const section = match[1].trim();
+    if (section === 'features') {
+      featuresStart = index;
+      featuresEnd = lines.length;
+      for (let nextIndex = index + 1; nextIndex < lines.length; nextIndex += 1) {
+        if (headerPattern.test(lines[nextIndex])) {
+          featuresEnd = nextIndex;
+          break;
+        }
+      }
+      break;
+    }
+  }
+
+  if (featuresStart === -1) {
+    const nextLines = [...lines];
+    while (nextLines.length > 0 && nextLines[nextLines.length - 1] === '') {
+      nextLines.pop();
+    }
+    if (nextLines.length > 0) {
+      nextLines.push('');
+    }
+    nextLines.push('[features]', 'remote_connections = true');
+    return { changed: true, content: `${nextLines.join(eol)}${eol}` };
+  }
+
+  for (let index = featuresStart + 1; index < featuresEnd; index += 1) {
+    if (!/^\s*remote_connections\s*=/.test(lines[index])) {
+      continue;
+    }
+    if (/^\s*remote_connections\s*=\s*true\s*(?:#.*)?$/i.test(lines[index])) {
+      return { changed: false, content };
+    }
+    const nextLines = [...lines];
+    nextLines[index] = 'remote_connections = true';
+    return { changed: true, content: nextLines.join(eol) };
+  }
+
+  const nextLines = [...lines];
+  nextLines.splice(featuresStart + 1, 0, 'remote_connections = true');
+  return { changed: true, content: nextLines.join(eol) };
+}
+
+async function configureCodexRemoteConnections() {
+  const configPath = getCodexConfigPath();
+  await fsp.mkdir(path.dirname(configPath), { recursive: true });
+  const currentContent = (await exists(configPath)) ? await fsp.readFile(configPath, 'utf8') : '';
+  const result = ensureCodexRemoteConnectionsConfig(currentContent);
+  if (result.changed) {
+    await fsp.writeFile(configPath, result.content);
+  }
+
+  return {
+    ok: true,
+    changed: result.changed,
+    configPath,
+    message: result.changed
+      ? 'Codex Remote connections 설정을 적용했습니다.'
+      : 'Codex Remote connections 설정이 이미 적용되어 있습니다.',
   };
 }
 
@@ -3273,6 +3351,7 @@ async function selectUploadPaths() {
 
 function registerIpcHandlers() {
   ipcMain.handle('app:getInfo', getAppInfo);
+  ipcMain.handle('app:configureCodexRemoteConnections', configureCodexRemoteConnections);
   ipcMain.handle('ssh:readConfig', readConfig);
   ipcMain.handle('ssh:saveConfig', (_event, payload) => saveConfig(payload));
   ipcMain.handle('ssh:readRawConfig', readRawConfig);

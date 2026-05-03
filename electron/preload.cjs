@@ -9,6 +9,7 @@ const subscribe = (channel, callback) => {
 
 contextBridge.exposeInMainWorld('sshManager', {
   getAppInfo: () => invoke('app:getInfo'),
+  configureCodexRemoteConnections: () => invoke('app:configureCodexRemoteConnections'),
   readConfig: () => invoke('ssh:readConfig'),
   saveConfig: (payload) => invoke('ssh:saveConfig', payload),
   readRawConfig: () => invoke('ssh:readRawConfig'),

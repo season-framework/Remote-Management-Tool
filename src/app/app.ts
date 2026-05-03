@@ -29,6 +29,7 @@ import {
 import { LucideAngularModule } from 'lucide-angular';
 import type {
   AppInfo,
+  CodexConfigResult,
   FileTransferResult,
   HostConnectionStatus,
   KnownHostIssue,
@@ -102,6 +103,13 @@ type FileViewerTab = {
   dataUrl: string;
   mimeType: string;
   dirty: boolean;
+};
+type CodexConfigModalState = {
+  open: boolean;
+  title: string;
+  message: string;
+  configPath: string;
+  changed: boolean;
 };
 
 @Component({
@@ -198,6 +206,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   protected rawSshConfigText = '';
   protected rawSshConfigBackupPath = '';
   protected backupLog = '아직 백업/복원 작업이 없습니다.';
+  protected codexConfigModal: CodexConfigModalState = {
+    open: false,
+    title: '',
+    message: '',
+    configPath: '',
+    changed: false,
+  };
 
   private renderQueued = false;
   private renderTimeout = 0;
@@ -2494,6 +2509,26 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     }
   }
 
+  protected async configureCodexSettings(): Promise<void> {
+    await this.withBusy(async () => {
+      this.runningLabel = 'Codex 설정 적용 중';
+      const result = await this.api.configureCodexRemoteConnections();
+      this.showCodexConfigModal(result);
+      this.render('codexConfig:configured');
+    });
+  }
+
+  protected closeCodexConfigModal(): void {
+    this.codexConfigModal = {
+      open: false,
+      title: '',
+      message: '',
+      configPath: '',
+      changed: false,
+    };
+    this.render('codexConfig:modal-close');
+  }
+
   protected async loadRawSshConfig(): Promise<void> {
     await this.withBusy(async () => {
       this.applyRawSshConfig(await this.api.readRawConfig());
@@ -2689,6 +2724,17 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.hostTagSearch = '';
     this.proxyJumpSearch = '';
     this.runMacroSearch = '';
+  }
+
+  private showCodexConfigModal(result: CodexConfigResult): void {
+    this.codexConfigModal = {
+      open: true,
+      title: 'Codex 설정 완료',
+      message: result.message,
+      configPath: result.configPath,
+      changed: result.changed,
+    };
+    this.render('codexConfig:modal-open');
   }
 
   private clearPasswordIfHostChanged(nextHost: SshHostEntry): void {
