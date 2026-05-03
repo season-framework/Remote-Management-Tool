@@ -1,6 +1,6 @@
 {
   "name": "remote-mgmt",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "main": "electron/main.cjs",
   "scripts": {
     "ng": "ng",
@@ -11,7 +11,7 @@
     "electron:dev": "concurrently -k \"ng serve --host 127.0.0.1 --port 4200\" \"wait-on http://127.0.0.1:4200 && electron .\"",
     "electron:preview": "npm run build && electron .",
     "dist": "npm run build && electron-builder",
-    "dist:mac": "npm run build && electron-builder --mac dmg zip --arm64",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip --arm64 --x64",
     "dist:win": "npm run build && electron-builder --win nsis --x64",
     "dist:all": "npm run dist:mac && npm run dist:win"
   },
@@ -36,18 +36,21 @@
     "npmRebuild": false,
     "mac": {
       "category": "public.app-category.developer-tools",
+      "icon": "build/icons/icon.icns",
       "target": [
         {
           "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
+            "arch": [
+              "arm64",
+              "x64"
+            ]
         },
         {
           "target": "zip",
-          "arch": [
-            "arm64"
-          ]
+            "arch": [
+              "arm64",
+              "x64"
+            ]
         }
       ],
       "identity": "-"
@@ -68,6 +71,7 @@
       ]
     },
     "win": {
+      "icon": "build/icons/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -83,6 +87,8 @@
       "allowToChangeInstallationDirectory": true,
       "guid": "9f5d6af0-c5a6-4dfd-94a4-3db54b0dc6c0",
       "include": "build/installer.nsh",
+      "installerIcon": "build/icons/icon.ico",
+      "uninstallerIcon": "build/icons/icon.ico",
       "runAfterFinish": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true

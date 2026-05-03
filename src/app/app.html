@@ -142,13 +142,10 @@
               @if (hostStatus(host); as status) {
                 @if (status.status === 'online' || status.status === 'offline' || status.status === 'checking') {
                   <span
-                    class="ml-1 inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-1.5 text-[10px] font-semibold"
-                    [ngClass]="hostStatusClass(status)"
+                    class="ml-1 h-3 w-3 shrink-0 rounded-full ring-2 ring-white"
+                    [ngClass]="hostStatusDotClass(status)"
                     [attr.title]="hostStatusTitle(status)"
-                  >
-                    <span class="h-1.5 w-1.5 rounded-full" [ngClass]="hostStatusDotClass(status)"></span>
-                    {{ hostStatusLabel(status) }}
-                  </span>
+                  ></span>
                 }
               }
             </div>
@@ -174,6 +171,15 @@
             <button
               type="button"
               class="flex h-9 w-full items-center gap-2 rounded-md px-3 text-sm font-medium"
+              [ngClass]="activeSettingsPanel === 'info' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'"
+              (click)="setSettingsPanel('info')"
+            >
+              <lucide-icon [img]="icons.settings" size="16"></lucide-icon>
+              정보
+            </button>
+            <button
+              type="button"
+              class="flex h-9 w-full items-center gap-2 rounded-md px-3 text-sm font-medium"
               [ngClass]="activeSettingsPanel === 'keys' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'"
               (click)="setSettingsPanel('keys')"
             >
@@ -186,7 +192,7 @@
               [ngClass]="activeSettingsPanel === 'macros' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'"
               (click)="setSettingsPanel('macros')"
             >
-              <lucide-icon [img]="icons.terminal" size="16"></lucide-icon>
+              <lucide-icon [img]="icons.listPlus" size="16"></lucide-icon>
               매크로
             </button>
             <button
@@ -224,7 +230,7 @@
                 (click)="setPanel('host')"
               >
                 <lucide-icon [img]="icons.pencil" size="16"></lucide-icon>
-                Host 편집
+                Host
               </button>
               <button
                 type="button"
@@ -238,6 +244,24 @@
               <button
                 type="button"
                 class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
+                [ngClass]="activePanel === 'pubkey' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                (click)="setPanel('pubkey')"
+              >
+                <lucide-icon [img]="icons.shield" size="16"></lucide-icon>
+                Public Key
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
+                [ngClass]="activePanel === 'files' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                (click)="setPanel('files')"
+              >
+                <lucide-icon [img]="icons.folderOpen" size="16"></lucide-icon>
+                파일
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
                 [ngClass]="activePanel === 'terminal' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
                 (click)="setPanel('terminal')"
               >
@@ -247,11 +271,11 @@
               <button
                 type="button"
                 class="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium"
-                [ngClass]="activePanel === 'pubkey' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
-                (click)="setPanel('pubkey')"
+                [ngClass]="activePanel === 'macros' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+                (click)="setPanel('macros')"
               >
-                <lucide-icon [img]="icons.shield" size="16"></lucide-icon>
-                Public Key
+                <lucide-icon [img]="icons.listPlus" size="16"></lucide-icon>
+                매크로
               </button>
             } @else {
               <span class="text-sm font-semibold text-slate-800">전역 설정</span>
@@ -264,7 +288,7 @@
             [class.justify-center]="workspaceMode === 'settings'"
             [class.px-0]="workspaceMode === 'settings'"
             [attr.title]="workspaceMode === 'settings' ? '설정 닫기' : '설정'"
-            (click)="workspaceMode === 'settings' ? closeSettings() : openSettings('keys')"
+            (click)="workspaceMode === 'settings' ? closeSettings() : openSettings('info')"
           >
             <lucide-icon [img]="workspaceMode === 'settings' ? icons.x : icons.settings" size="16"></lucide-icon>
             @if (workspaceMode === 'hosts') {
@@ -279,7 +303,7 @@
           <div class="mx-auto max-w-5xl">
             <div class="mb-4 flex items-center justify-between">
               <div>
-                <h2 class="text-xl font-semibold">Host 편집</h2>
+                <h2 class="text-xl font-semibold">Host</h2>
                 <p class="mt-1 text-sm text-slate-500">Host 설정만 관리합니다. 키와 매크로는 전역 설정을 사용합니다.</p>
               </div>
               <div class="flex items-center gap-2">
@@ -466,13 +490,25 @@
                 </div>
                 <label class="block">
                   <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">실행 비밀번호</span>
-                  <input
-                    class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-                    type="password"
-                    [(ngModel)]="hostPassword"
-                    placeholder="필요할 때만 입력"
-                    autocomplete="off"
-                  />
+                  <div class="relative mt-1">
+                    <input
+                      class="h-10 w-full rounded-md border border-slate-300 px-3 pr-9 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                      type="password"
+                      [(ngModel)]="hostPassword"
+                      placeholder="필요할 때만 입력"
+                      autocomplete="off"
+                    />
+                    @if (hostPassword) {
+                      <button
+                        type="button"
+                        class="absolute right-1 top-1 inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        title="비밀번호 지우기"
+                        (click)="clearHostPassword()"
+                      >
+                        <lucide-icon [img]="icons.x" size="14"></lucide-icon>
+                      </button>
+                    }
+                  </div>
                 </label>
               </div>
 
@@ -480,7 +516,7 @@
                 <button
                   type="button"
                   class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                  [disabled]="busy || !selectedHost"
+                  [disabled]="!selectedHost || activeHostExecutionRunning"
                   (click)="testEditingHost()"
                 >
                   <lucide-icon [img]="icons.play" size="16"></lucide-icon>
@@ -490,10 +526,10 @@
                   <button
                     type="button"
                     class="flex h-10 w-full items-center justify-between gap-2 rounded-md border border-slate-300 bg-white px-3 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    [disabled]="busy || macros.length === 0"
+                    [disabled]="activeHostExecutionRunning || availableRunMacros.length === 0"
                     (click)="toggleRunMacroDropdown()"
                   >
-                    <span class="min-w-0 truncate" [class.text-slate-400]="!selectedRunMacroId">{{ selectedRunMacroLabel }}</span>
+                    <span class="min-w-0 truncate" [class.text-slate-400]="!effectiveRunMacroId">{{ selectedRunMacroLabel }}</span>
                     <lucide-icon [img]="icons.search" size="14" class="shrink-0 text-slate-400"></lucide-icon>
                   </button>
                   @if (runMacroDropdownOpen) {
@@ -514,7 +550,7 @@
                           [class.text-emerald-800]="!selectedRunMacroId"
                           (click)="setRunMacro('')"
                         >
-                          전역 매크로 선택
+                          {{ defaultMacro ? '기본값 사용' : '전역 매크로 선택' }}
                         </button>
                         @for (macro of filteredRunMacros; track macro.id) {
                           <button
@@ -525,7 +561,7 @@
                             (click)="setRunMacro(macro.id)"
                           >
                             <span class="block truncate text-sm font-medium">{{ macro.name }}</span>
-                            <span class="block truncate text-[11px] text-slate-500">{{ macro.description || '설명 없음' }}</span>
+                            <span class="block truncate text-[11px] text-slate-500">{{ macroScopeLabel(macro) }} · {{ macro.description || '설명 없음' }}</span>
                           </button>
                         } @empty {
                           <div class="px-2 py-3 text-center text-xs text-slate-500">검색 결과 없음</div>
@@ -537,10 +573,10 @@
                 <button
                   type="button"
                   class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                  [disabled]="busy || !selectedHost || !selectedRunMacroId"
+                  [disabled]="!selectedHost || activeHostExecutionRunning || !effectiveRunMacroId"
                   (click)="runMacroFromEditor()"
                 >
-                  <lucide-icon [img]="icons.terminal" size="16"></lucide-icon>
+                  <lucide-icon [img]="icons.listPlus" size="16"></lucide-icon>
                   매크로 실행
                 </button>
               </div>
@@ -556,11 +592,44 @@
                     </div>
                     <p class="mt-2 text-sm">{{ executionSummary.detail }}</p>
                   </div>
-                  <div class="shrink-0 text-right">
-                    <p class="text-xs font-semibold uppercase tracking-wide opacity-70">Host</p>
-                    <p class="mt-1 max-w-56 truncate text-sm font-medium">{{ executionSummary.host }}</p>
+                  <div class="flex shrink-0 items-center gap-3">
+                    @if (activeKnownHostIssue) {
+                      <button
+                        type="button"
+                        class="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-rose-600 px-3 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                        [disabled]="busy"
+                        (click)="fixKnownHostIssue()"
+                      >
+                        오류 수정하기
+                      </button>
+                    }
+                    <div class="text-right">
+                      <p class="text-xs font-semibold uppercase tracking-wide opacity-70">Host</p>
+                      <p class="mt-1 max-w-56 truncate text-sm font-medium">{{ executionSummary.host }}</p>
+                    </div>
                   </div>
                 </div>
+              </div>
+            }
+
+            @if (canSendRunInput) {
+              <div class="mt-3 grid shrink-0 grid-cols-[minmax(0,1fr)_112px] gap-2 rounded-lg border border-slate-200 bg-white p-3">
+                <input
+                  class="h-10 min-w-0 rounded-md border border-slate-300 px-3 font-mono text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                  [(ngModel)]="runInputText"
+                  placeholder="원격 프로세스 입력"
+                  autocomplete="off"
+                  spellcheck="false"
+                  (keydown.enter)="sendRunInput()"
+                />
+                <button
+                  type="button"
+                  class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-3 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                  [disabled]="!runInputText.trim()"
+                  (click)="sendRunInput()"
+                >
+                  입력 전송
+                </button>
               </div>
             }
 
@@ -569,67 +638,489 @@
         }
 
         <div
-          class="mx-auto flex h-full max-w-6xl flex-col"
+          class="mx-auto flex h-full w-full max-w-7xl flex-col"
           [class.hidden]="workspaceMode !== 'hosts' || activePanel !== 'terminal'"
         >
-            <div class="shrink-0 rounded-lg border border-slate-200 bg-white p-4">
-              <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
-                <div class="block">
-                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Host</span>
-                  <div class="mt-1 flex h-10 w-full items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-sm text-slate-700">
-                    <span class="min-w-0 truncate font-medium">{{ selectedHostLabel }}</span>
-                    <span class="ml-2 min-w-0 truncate text-xs text-slate-500">{{ selectedHost ? hostSubtitle(selectedHost) : '' }}</span>
-                  </div>
-                </div>
-                <label class="block">
-                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">실행 비밀번호</span>
-                  <input
-                    class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-                    type="password"
-                    [(ngModel)]="hostPassword"
-                    placeholder="필요할 때만 입력"
-                    autocomplete="off"
-                  />
-                </label>
-              </div>
-
-              <div class="mt-3 flex items-center justify-between gap-3">
-                <span class="rounded px-2 py-1 text-xs font-semibold" [ngClass]="terminalStatusClass">{{ terminalStatusText }}</span>
-                <div class="flex items-center gap-2">
-                  <button
-                    type="button"
-                    class="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                    [disabled]="busy || terminalConnected || !selectedHost"
-                    (click)="connectTerminal()"
-                  >
-                    <lucide-icon [img]="icons.terminal" size="16"></lucide-icon>
-                    접속
-                  </button>
-                  <button
-                    type="button"
-                    class="inline-flex h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                    [disabled]="!terminalConnected"
-                    (click)="sendTerminalControlC()"
-                  >
-                    Ctrl-C
-                  </button>
-                  <button
-                    type="button"
-                    class="inline-flex h-9 items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                    [disabled]="!terminalSessionId"
-                    (click)="disconnectTerminal()"
-                  >
-                    연결 종료
-                  </button>
-                </div>
+          <div class="flex min-h-0 flex-1 flex-col">
+            <div class="mb-3 flex shrink-0 items-center justify-between gap-3">
+              <span class="rounded px-2 py-1 text-xs font-semibold" [ngClass]="terminalStatusClass">{{ terminalStatusText }}</span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="inline-flex h-9 w-9 items-center justify-center rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                  [disabled]="busy || terminalConnected || !selectedHost"
+                  title="터미널 접속"
+                  (click)="connectTerminal()"
+                >
+                  <lucide-icon [img]="icons.terminal" size="16"></lucide-icon>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center rounded-md border border-slate-300 bg-white px-2 font-mono text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  [disabled]="!terminalConnected"
+                  title="Ctrl-C"
+                  (click)="sendTerminalControlC()"
+                >
+                  ^C
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-9 w-9 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  [disabled]="!terminalSessionId"
+                  title="연결 종료"
+                  (click)="disconnectTerminal()"
+                >
+                  <lucide-icon [img]="icons.x" size="16"></lucide-icon>
+                </button>
               </div>
             </div>
 
             <div
               #xtermHost
-              class="terminal-surface mt-4 min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-800 bg-slate-950 p-2"
+              class="terminal-surface min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-800 bg-slate-950 p-2"
             ></div>
           </div>
+        </div>
+
+        @if (workspaceMode === 'hosts' && activePanel === 'macros') {
+          <div class="mx-auto flex h-full max-w-6xl flex-col">
+            <div class="mb-4 flex shrink-0 items-center justify-between">
+              <div class="min-w-0">
+                <h2 class="text-xl font-semibold">Host 매크로 관리</h2>
+                <p class="mt-1 truncate text-sm text-slate-500">{{ selectedHostAlias || 'Host 선택 필요' }} 전용 매크로를 관리합니다.</p>
+              </div>
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-2 rounded-md bg-slate-900 px-3 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                [disabled]="busy || !selectedHostAlias"
+                (click)="newHostMacro()"
+              >
+                <lucide-icon [img]="icons.plus" size="16"></lucide-icon>
+                새 Host 매크로
+              </button>
+            </div>
+
+            <div class="grid min-h-0 flex-1 grid-cols-[260px_minmax(0,1fr)] gap-4">
+              <div class="min-h-0 overflow-auto rounded-lg border border-slate-200 bg-white p-2">
+                @for (macro of selectedHostMacros; track macro.id) {
+                  <button
+                    type="button"
+                    class="mb-1 flex w-full items-center rounded-md px-3 py-2 text-left text-sm hover:bg-slate-100"
+                    [class.bg-emerald-50]="macro.id === selectedHostMacroId"
+                    [class.text-emerald-800]="macro.id === selectedHostMacroId"
+                    (click)="selectHostMacro(macro)"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <span class="block truncate font-medium">{{ macro.name }}</span>
+                      <span class="block truncate text-xs text-slate-500">{{ macro.description || '설명 없음' }}</span>
+                    </div>
+                  </button>
+                } @empty {
+                  <div class="p-4 text-center text-sm text-slate-500">Host 전용 매크로 없음</div>
+                }
+              </div>
+
+              <div class="flex min-h-0 flex-col rounded-lg border border-slate-200 bg-white p-5">
+                <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4">
+                  <label class="block">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Name</span>
+                    <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="hostMacroDraft.name" placeholder="host-setup" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Description</span>
+                    <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="hostMacroDraft.description" placeholder="이 Host에서만 쓰는 작업" />
+                  </label>
+                </div>
+
+                <div class="mt-5 shrink-0">
+                  <div class="mb-2 flex items-center justify-between">
+                    <h3 class="text-sm font-semibold">업로드 파일</h3>
+                    <button type="button" class="inline-flex h-8 items-center gap-2 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100" (click)="addHostMacroUpload()">
+                      <lucide-icon [img]="icons.fileUp" size="14"></lucide-icon>
+                      추가
+                    </button>
+                  </div>
+                  <div class="max-h-40 space-y-2 overflow-auto pr-1">
+                    @for (upload of hostMacroDraft.uploads; track $index; let index = $index) {
+                      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_88px] gap-2">
+                        <div class="flex min-w-0">
+                          <input class="h-10 min-w-0 flex-1 rounded-l-md border border-slate-300 px-3 text-xs" [(ngModel)]="upload.localPath" placeholder="/local/file-or-folder" />
+                          <button type="button" class="inline-flex h-10 w-10 items-center justify-center rounded-r-md border border-l-0 border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100" title="파일 또는 폴더 선택" (click)="chooseHostMacroUploadPath(upload)">
+                            <lucide-icon [img]="icons.folderOpen" size="15"></lucide-icon>
+                          </button>
+                        </div>
+                        <input class="h-10 min-w-0 rounded-md border border-slate-300 px-3 text-xs" [(ngModel)]="upload.remotePath" placeholder="/tmp/upload-path" />
+                        <button type="button" class="inline-flex h-10 items-center justify-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 text-xs font-medium text-rose-700 hover:bg-rose-100" (click)="removeHostMacroUpload(index)">
+                          <lucide-icon [img]="icons.x" size="14"></lucide-icon>
+                          삭제
+                        </button>
+                      </div>
+                    } @empty {
+                      <div class="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-500">업로드 없이 스크립트만 실행됩니다.</div>
+                    }
+                  </div>
+                </div>
+
+                <div class="mt-5 flex min-h-0 flex-1 flex-col">
+                  <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Shell Script</span>
+                  <div #macroScriptEditorHost class="mt-1 min-h-64 flex-1 overflow-hidden rounded-md border border-slate-300 bg-slate-950"></div>
+                </div>
+
+                <div class="mt-5 flex shrink-0 justify-between">
+                  <button
+                    type="button"
+                    class="inline-flex h-9 items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                    [disabled]="busy || selectedHostMacroId === 'new'"
+                    (click)="deleteHostMacro()"
+                  >
+                    <lucide-icon [img]="icons.trash" size="16"></lucide-icon>
+                    삭제
+                  </button>
+                  <button
+                    type="button"
+                    class="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-4 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    [disabled]="busy || !selectedHostAlias"
+                    (click)="saveHostMacro()"
+                  >
+                    <lucide-icon [img]="icons.save" size="16"></lucide-icon>
+                    매크로 저장
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        }
+
+        @if (workspaceMode === 'hosts' && activePanel === 'files') {
+          <div class="mx-auto flex h-full max-w-6xl flex-col">
+            <div class="mb-3 grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                [disabled]="busy || !fileCanGoUp"
+                title="상위 폴더"
+                (click)="goRemoteParent()"
+              >
+                <lucide-icon [img]="icons.arrowUp" size="16"></lucide-icon>
+              </button>
+              <input
+                class="h-9 w-full rounded-md border border-slate-300 px-3 font-mono text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                [(ngModel)]="fileRemotePath"
+                list="remote-path-suggestions"
+                aria-label="Remote path"
+                placeholder="/"
+                (keyup.enter)="loadRemoteFiles()"
+                spellcheck="false"
+              />
+              <datalist id="remote-path-suggestions">
+                @for (path of remotePathSuggestions; track path) {
+                  <option [value]="path"></option>
+                }
+              </datalist>
+              <div class="relative" (click)="$event.stopPropagation()">
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  [disabled]="busy || selectedFileCount === 0"
+                  title="선택 항목 작업"
+                  (click)="toggleFileActionDropdown()"
+                >
+                  <lucide-icon [img]="icons.listPlus" size="14" class="text-slate-500"></lucide-icon>
+                  {{ selectedFileCount }}
+                  <lucide-icon [img]="icons.search" size="14" class="text-slate-400"></lucide-icon>
+                </button>
+                @if (fileActionDropdownOpen) {
+                  <div class="absolute right-0 z-40 mt-1 w-48 overflow-hidden rounded-md border border-slate-200 bg-white py-1 text-sm shadow-lg">
+                    <button type="button" class="block w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-100" (click)="downloadSelectedRemoteEntries()">선택파일 다운로드</button>
+                    <button type="button" class="block w-full px-3 py-2 text-left text-rose-700 hover:bg-rose-50" (click)="deleteSelectedRemoteEntries()">일괄삭제</button>
+                    <button type="button" class="block w-full border-t border-slate-100 px-3 py-2 text-left text-slate-500 hover:bg-slate-100" (click)="clearRemoteFileSelection()">선택 해제</button>
+                  </div>
+                }
+              </div>
+              <button
+                type="button"
+                class="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                [disabled]="busy || !selectedHost"
+                title="목록조회"
+                (click)="loadRemoteFiles()"
+              >
+                <lucide-icon [img]="icons.refresh" size="16"></lucide-icon>
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-9 w-9 items-center justify-center rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                [disabled]="busy || !selectedHost"
+                title="업로드"
+                (click)="uploadRemoteEntries()"
+              >
+                <lucide-icon [img]="icons.upload" size="16"></lucide-icon>
+              </button>
+            </div>
+
+            @if (fileOperationStatus) {
+              <div
+                class="mb-3 flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
+                [ngClass]="fileOperationActive ? 'border-sky-200 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white text-slate-700'"
+              >
+                <lucide-icon [img]="icons.refresh" size="14" [class.animate-spin]="fileOperationActive"></lucide-icon>
+                <span class="min-w-0 flex-1 truncate">{{ fileOperationStatus }}</span>
+                @if (!fileOperationActive) {
+                  <button
+                    type="button"
+                    class="ml-auto inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    title="알림 닫기"
+                    (click)="dismissFileOperationStatus()"
+                  >
+                    <lucide-icon [img]="icons.x" size="14"></lucide-icon>
+                  </button>
+                }
+              </div>
+            }
+
+            <div
+              class="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-200 bg-white"
+              [ngClass]="fileDragActive ? 'ring-2 ring-emerald-200' : ''"
+              (dragover)="onFilePaneDragOver($event)"
+              (dragleave)="onFilePaneDragLeave($event)"
+              (drop)="onFilePaneDrop($event)"
+            >
+              @if (activeViewer; as viewer) {
+                <div class="grid h-full grid-cols-[280px_minmax(0,1fr)] gap-0">
+                  <div class="min-h-0 border-r border-slate-200">
+                    <div class="grid h-10 grid-cols-[32px_minmax(0,1fr)] items-center border-b border-slate-200 bg-slate-50 px-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <input
+                        class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        type="checkbox"
+                        [checked]="allRemoteFilesSelected"
+                        [indeterminate]="someRemoteFilesSelected"
+                        [disabled]="fileEntries.length === 0"
+                        aria-label="전체 선택"
+                        (click)="toggleAllRemoteFileSelection($event)"
+                      />
+                      <span>이름</span>
+                    </div>
+                    <div class="h-[calc(100%-40px)] overflow-y-auto">
+                      @if (fileCanGoUp) {
+                        <button
+                          type="button"
+                          class="grid h-10 w-full grid-cols-[32px_minmax(0,1fr)] items-center gap-2 border-b border-slate-100 px-3 text-left text-sm hover:bg-slate-50 disabled:opacity-50"
+                          [ngClass]="remoteDropTargetPath === fileParentPathLabel ? 'bg-sky-50 ring-2 ring-inset ring-sky-100' : ''"
+                          [disabled]="busy"
+                          title="상위 폴더"
+                          (click)="goRemoteParent()"
+                          (dragover)="onRemoteParentDragOver($event)"
+                          (drop)="onRemoteParentDrop($event)"
+                        >
+                          <lucide-icon [img]="icons.arrowUp" size="16" class="text-slate-500"></lucide-icon>
+                          <span class="min-w-0 truncate font-mono text-xs text-slate-600">.. {{ fileParentPathLabel }}</span>
+                        </button>
+                      }
+                      @for (entry of fileEntries; track entry.path) {
+                        <div
+                          class="grid grid-cols-[32px_minmax(0,1fr)] items-center gap-2 border-b border-slate-100 px-3 py-2 text-sm hover:bg-slate-50"
+                          [ngClass]="remoteDropTargetPath === entry.path ? 'bg-sky-50 ring-2 ring-inset ring-sky-100' : isViewerOpenPath(entry.path) ? 'bg-emerald-50' : ''"
+                          draggable="true"
+                          (dragstart)="onRemoteEntryDragStart(entry, $event)"
+                          (dragend)="onRemoteEntryDragEnd()"
+                          (dragover)="onRemoteDirectoryDragOver(entry, $event)"
+                          (drop)="onRemoteDirectoryDrop(entry, $event)"
+                          (contextmenu)="openFileContextMenu(entry, $event)"
+                        >
+                          <input
+                            class="h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            type="checkbox"
+                            [checked]="isRemoteFileSelected(entry)"
+                            [attr.aria-label]="entry.name + ' 선택'"
+                            (click)="toggleRemoteFileSelection(entry, $event)"
+                          />
+                          <button
+                            type="button"
+                            class="flex min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-50"
+                            [disabled]="busy"
+                            [title]="remoteEntryActionTitle(entry)"
+                            (click)="activateRemoteEntry(entry)"
+                          >
+                            <lucide-icon [img]="isRemoteDirectoryLike(entry) ? icons.folderOpen : icons.fileUp" size="16" [ngClass]="isRemoteDirectoryLike(entry) ? 'text-sky-600' : 'text-slate-500'"></lucide-icon>
+                            <span class="min-w-0 truncate font-medium text-slate-900 hover:text-emerald-700">{{ entry.name }}</span>
+                          </button>
+                        </div>
+                      } @empty {
+                        <div class="flex h-full items-center justify-center p-6 text-sm text-slate-500">
+                          표시할 파일이 없습니다.
+                        </div>
+                      }
+                    </div>
+                  </div>
+
+                  <div class="flex min-h-0 flex-col">
+                    <div class="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50 px-2">
+                      @for (tab of viewerTabs; track tab.id) {
+                        <button
+                          type="button"
+                          class="group inline-flex h-8 max-w-56 shrink-0 items-center gap-2 rounded-md border px-2 text-xs"
+                          [ngClass]="tab.id === viewer.id ? 'border-emerald-200 bg-white text-emerald-800 shadow-sm' : 'border-transparent text-slate-600 hover:bg-slate-100'"
+                          [title]="tab.path"
+                          (click)="selectViewerTab(tab)"
+                        >
+                          <span class="min-w-0 truncate">{{ tab.name }}{{ tab.dirty ? ' *' : '' }}</span>
+                          <span
+                            role="button"
+                            tabindex="0"
+                            class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                            title="닫기"
+                            (click)="closeViewerTab(tab, $event)"
+                            (keydown.enter)="closeViewerTab(tab, $event)"
+                          >
+                            <lucide-icon [img]="icons.x" size="13"></lucide-icon>
+                          </span>
+                        </button>
+                      }
+                    </div>
+                    <div class="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3">
+                      <div class="min-w-0">
+                        <p class="min-w-0 truncate text-sm font-semibold text-slate-900">{{ viewer.name }}</p>
+                        <p class="min-w-0 truncate font-mono text-[11px] text-slate-400">{{ viewer.path }}</p>
+                      </div>
+                      <div class="flex shrink-0 items-center gap-2">
+                        @if (viewer.kind === 'markdown') {
+                          <button
+                            type="button"
+                            class="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            [disabled]="busy"
+                            title="편집으로 열기"
+                            (click)="editViewerTab(viewer)"
+                          >
+                            <lucide-icon [img]="icons.pencil" size="14"></lucide-icon>
+                            편집
+                          </button>
+                        }
+                        @if (viewer.kind === 'editor') {
+                          <button
+                            type="button"
+                            class="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            [disabled]="busy || !viewer.dirty"
+                            title="저장"
+                            (click)="saveActiveViewer()"
+                          >
+                            <lucide-icon [img]="icons.save" size="14"></lucide-icon>
+                            저장
+                          </button>
+                        }
+                        <button
+                          type="button"
+                          class="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+                          title="닫기"
+                          (click)="closeViewerTab(viewer, $event)"
+                        >
+                          <lucide-icon [img]="icons.x" size="16"></lucide-icon>
+                        </button>
+                      </div>
+                    </div>
+                    @if (viewer.kind === 'markdown') {
+                      <article class="github-markdown min-h-0 flex-1 overflow-auto px-8 py-6" [innerHTML]="viewer.html"></article>
+                    } @else if (viewer.kind === 'editor') {
+                      <div #viewerEditorHost class="min-h-0 flex-1 bg-white"></div>
+                    } @else {
+                      <div class="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-950 p-4">
+                        <img class="max-h-full max-w-full object-contain" [src]="viewer.dataUrl" [alt]="viewer.name" />
+                      </div>
+                    }
+                  </div>
+                </div>
+              } @else {
+                <div class="grid h-10 grid-cols-[40px_minmax(0,1fr)_120px_180px] items-center border-b border-slate-200 bg-slate-50 px-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <input
+                    class="mx-auto h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    type="checkbox"
+                    [checked]="allRemoteFilesSelected"
+                    [indeterminate]="someRemoteFilesSelected"
+                    [disabled]="fileEntries.length === 0"
+                    aria-label="전체 선택"
+                    (click)="toggleAllRemoteFileSelection($event)"
+                  />
+                  <span>이름</span>
+                  <span>크기</span>
+                  <span>수정일</span>
+                </div>
+                <div class="h-[calc(100%-40px)] overflow-y-auto">
+                  @if (fileCanGoUp) {
+                    <button
+                      type="button"
+                      class="grid h-10 w-full grid-cols-[40px_minmax(0,1fr)_120px_180px] items-center border-b border-slate-100 px-3 text-left text-sm hover:bg-slate-50 disabled:opacity-50"
+                      [ngClass]="remoteDropTargetPath === fileParentPathLabel ? 'bg-sky-50 ring-2 ring-inset ring-sky-100' : ''"
+                      [disabled]="busy"
+                      title="상위 폴더"
+                      (click)="goRemoteParent()"
+                      (dragover)="onRemoteParentDragOver($event)"
+                      (drop)="onRemoteParentDrop($event)"
+                    >
+                      <lucide-icon [img]="icons.arrowUp" size="16" class="mx-auto text-slate-500"></lucide-icon>
+                      <span class="min-w-0 truncate font-mono text-xs text-slate-600">.. {{ fileParentPathLabel }}</span>
+                      <span></span>
+                      <span></span>
+                    </button>
+                  }
+                  @for (entry of fileEntries; track entry.path) {
+                    <div
+                      class="grid min-h-11 grid-cols-[40px_minmax(0,1fr)_120px_180px] items-center border-b border-slate-100 px-3 text-sm hover:bg-slate-50"
+                      [ngClass]="remoteDropTargetPath === entry.path ? 'bg-sky-50 ring-2 ring-inset ring-sky-100' : ''"
+                      draggable="true"
+                      (dragstart)="onRemoteEntryDragStart(entry, $event)"
+                      (dragend)="onRemoteEntryDragEnd()"
+                      (dragover)="onRemoteDirectoryDragOver(entry, $event)"
+                      (drop)="onRemoteDirectoryDrop(entry, $event)"
+                      (contextmenu)="openFileContextMenu(entry, $event)"
+                    >
+                      <input
+                        class="mx-auto h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        type="checkbox"
+                        [checked]="isRemoteFileSelected(entry)"
+                        [attr.aria-label]="entry.name + ' 선택'"
+                        (click)="toggleRemoteFileSelection(entry, $event)"
+                      />
+                      <button
+                        type="button"
+                        class="flex min-w-0 items-center gap-2 text-left disabled:opacity-50"
+                        [disabled]="busy"
+                        [title]="remoteEntryActionTitle(entry)"
+                        (click)="activateRemoteEntry(entry)"
+                      >
+                        <lucide-icon [img]="isRemoteDirectoryLike(entry) ? icons.folderOpen : icons.fileUp" size="16" [ngClass]="isRemoteDirectoryLike(entry) ? 'text-sky-600' : 'text-slate-500'"></lucide-icon>
+                        <span class="min-w-0 truncate font-medium text-slate-900 hover:text-emerald-700">{{ entry.name }}</span>
+                      </button>
+                      <span class="font-mono text-xs text-slate-500">{{ formatRemoteFileSize(entry) }}</span>
+                      <span class="truncate text-xs text-slate-500">{{ formatRemoteFileModifiedAt(entry) }}</span>
+                    </div>
+                  } @empty {
+                    <div class="flex h-full items-center justify-center p-6 text-sm text-slate-500">
+                      표시할 파일이 없습니다.
+                    </div>
+                  }
+                </div>
+              }
+
+              @if (fileDragActive && !busy) {
+                <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-emerald-50/70 text-sm font-semibold text-emerald-800">
+                  여기에 놓으면 현재 경로로 업로드됩니다.
+                </div>
+              }
+            </div>
+
+            @if (fileContextMenu.open && fileContextMenu.entry; as contextEntry) {
+              <div
+                class="fixed z-50 w-44 overflow-hidden rounded-md border border-slate-200 bg-white py-1 text-sm shadow-lg"
+                [style.left.px]="fileContextMenu.x"
+                [style.top.px]="fileContextMenu.y"
+                (click)="$event.stopPropagation()"
+                (contextmenu)="$event.preventDefault()"
+              >
+                <button type="button" class="block w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-100" (click)="renameContextRemoteEntry()">이름 변경</button>
+                <button type="button" class="block w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-100" (click)="downloadContextRemoteEntry()">다운로드</button>
+                <button type="button" class="block w-full px-3 py-2 text-left text-rose-700 hover:bg-rose-50" (click)="deleteContextRemoteEntry()">삭제</button>
+              </div>
+            }
+          </div>
+        }
 
         @if (workspaceMode === 'hosts' && activePanel === 'pubkey') {
           <div class="mx-auto flex h-full max-w-6xl flex-col">
@@ -644,13 +1135,25 @@
                 </div>
                 <label class="block">
                   <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">실행 비밀번호</span>
-                  <input
-                    class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-                    type="password"
-                    [(ngModel)]="hostPassword"
-                    placeholder="필요할 때만 입력"
-                    autocomplete="off"
-                  />
+                  <div class="relative mt-1">
+                    <input
+                      class="h-10 w-full rounded-md border border-slate-300 px-3 pr-9 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                      type="password"
+                      [(ngModel)]="hostPassword"
+                      placeholder="필요할 때만 입력"
+                      autocomplete="off"
+                    />
+                    @if (hostPassword) {
+                      <button
+                        type="button"
+                        class="absolute right-1 top-1 inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        title="비밀번호 지우기"
+                        (click)="clearHostPassword()"
+                      >
+                        <lucide-icon [img]="icons.x" size="14"></lucide-icon>
+                      </button>
+                    }
+                  </div>
                 </label>
               </div>
 
@@ -728,6 +1231,73 @@
               </div>
 
               <pre class="min-h-0 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-100">{{ remoteKeyLog }}</pre>
+            </div>
+          </div>
+        }
+
+        @if (workspaceMode === 'settings' && activeSettingsPanel === 'info') {
+          <div class="mx-auto max-w-5xl">
+            <div class="mb-4">
+              <h2 class="text-xl font-semibold">정보</h2>
+              <p class="mt-1 text-sm text-slate-500">현재 SSH 관리 설정과 저장 위치를 한눈에 확인합니다.</p>
+            </div>
+
+            <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <div class="rounded-lg border border-slate-200 bg-white p-4">
+                <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Software</p>
+                <p class="mt-2 truncate text-sm font-semibold text-slate-900">{{ appInfo?.title || 'SEASON Remote Management Tool' }}</p>
+                <p class="mt-1 text-xs text-slate-500">v{{ appInfo?.version || '확인 전' }}</p>
+              </div>
+
+              <div class="rounded-lg border border-slate-200 bg-white p-4">
+                <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">SSH Config</p>
+                <p class="mt-2 truncate text-sm font-semibold text-slate-900">{{ configState?.configPath || '~/.ssh/config' }}</p>
+                <p class="mt-1 text-xs text-slate-500">{{ hosts.length }} hosts</p>
+              </div>
+
+              <div class="rounded-lg border border-slate-200 bg-white p-4">
+                <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">id_rsa</p>
+                <p class="mt-2 text-sm font-semibold" [ngClass]="keyStatus?.privateExists && keyStatus?.publicExists ? 'text-emerald-700' : 'text-amber-700'">
+                  {{ keyStatus?.privateExists && keyStatus?.publicExists ? '사용 가능' : '키 없음 또는 일부 누락' }}
+                </p>
+                <p class="mt-1 truncate text-xs text-slate-500">{{ keyStatus?.fingerprint || 'Fingerprint 없음' }}</p>
+              </div>
+
+              <div class="rounded-lg border border-slate-200 bg-white p-4">
+                <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Macros</p>
+                <p class="mt-2 text-sm font-semibold text-slate-900">{{ globalMacros.length }}개</p>
+                <p class="mt-1 truncate text-xs text-slate-500">기본: {{ defaultMacro?.name || '설정 없음' }}</p>
+              </div>
+            </div>
+
+            <div class="mt-4 rounded-lg border border-slate-200 bg-white p-4">
+              <p class="text-sm font-semibold text-slate-900">저장 위치</p>
+              <dl class="mt-3 grid gap-3 text-sm md:grid-cols-2">
+                <div>
+                  <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">SSH Directory</dt>
+                  <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ configState?.sshDir || keyStatus?.sshDir || '~/.ssh' }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Private Key</dt>
+                  <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ keyStatus?.privateKeyPath || '확인 전' }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Public Key</dt>
+                  <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ keyStatus?.publicKeyPath || '확인 전' }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">최근 키 확인</dt>
+                  <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ keyStatus?.updatedAt || '확인 전' }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">App Data</dt>
+                  <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ appInfo?.userDataPath || '확인 전' }}</dd>
+                </div>
+                <div>
+                  <dt class="text-xs font-semibold uppercase tracking-wide text-slate-500">Platform</dt>
+                  <dd class="mt-1 break-all font-mono text-xs text-slate-700">{{ appInfo?.platform || '확인 전' }}</dd>
+                </div>
+              </dl>
             </div>
           </div>
         }
@@ -841,51 +1411,115 @@
           <div class="mx-auto flex h-full max-w-5xl flex-col">
             <div class="mb-4 shrink-0">
               <h2 class="text-xl font-semibold">백업/복원</h2>
-              <p class="mt-1 text-sm text-slate-500">전체 백업은 <span class="font-mono">.rmgbackup</span>, 단일 매크로는 <span class="font-mono">.rmgmacro</span> 확장자를 사용합니다.</p>
+              <p class="mt-1 text-sm text-slate-500">전체 백업은 <span class="font-mono">.rmgbackup</span>, 매크로 묶음 백업은 <span class="font-mono">.rmgmacros</span>, 단일 매크로는 <span class="font-mono">.rmgmacro</span> 확장자를 사용합니다.</p>
             </div>
 
-            <div class="grid shrink-0 gap-4 md:grid-cols-2">
-              <div class="rounded-lg border border-slate-200 bg-white p-5">
-                <div class="flex items-center gap-3">
-                  <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
-                    <lucide-icon [img]="icons.archive" size="20"></lucide-icon>
-                  </div>
+            <div class="shrink-0 space-y-5">
+              <section>
+                <div class="mb-2 flex items-center justify-between">
                   <div>
-                    <p class="text-sm font-semibold">전체 백업</p>
-                    <p class="text-xs text-slate-500">SSH config와 전체 매크로 저장소를 하나의 압축 파일로 저장합니다.</p>
+                    <h3 class="text-sm font-semibold text-slate-900">전체 백업/복원</h3>
+                    <p class="text-xs text-slate-500">SSH config, 전역 매크로, Host 매크로를 함께 다룹니다.</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  class="mt-5 inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                  [disabled]="busy"
-                  (click)="createBackup()"
-                >
-                  <lucide-icon [img]="icons.download" size="16"></lucide-icon>
-                  .rmgbackup 만들기
-                </button>
-              </div>
 
-              <div class="rounded-lg border border-slate-200 bg-white p-5">
-                <div class="flex items-center gap-3">
-                  <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                    <lucide-icon [img]="icons.upload" size="20"></lucide-icon>
+                <div class="grid gap-4 md:grid-cols-2">
+                  <div class="rounded-lg border border-emerald-200 bg-white p-5">
+                    <div class="flex items-center gap-3">
+                      <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                        <lucide-icon [img]="icons.download" size="20"></lucide-icon>
+                      </div>
+                      <div>
+                        <p class="text-sm font-semibold">전체 백업</p>
+                        <p class="text-xs text-slate-500">SSH config, 전역 매크로, Host 매크로를 하나의 압축 파일로 저장합니다.</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="mt-5 inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      [disabled]="busy"
+                      (click)="createBackup()"
+                    >
+                      <lucide-icon [img]="icons.download" size="16"></lucide-icon>
+                      .rmgbackup 만들기
+                    </button>
                   </div>
-                  <div>
-                    <p class="text-sm font-semibold">전체 복원</p>
-                    <p class="text-xs text-slate-500">선택한 백업 파일 내용으로 현재 SSH config와 매크로를 덮어씁니다.</p>
+
+                  <div class="rounded-lg border border-amber-200 bg-white p-5">
+                    <div class="flex items-center gap-3">
+                      <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                        <lucide-icon [img]="icons.upload" size="20"></lucide-icon>
+                      </div>
+                      <div>
+                        <p class="text-sm font-semibold">전체 복원</p>
+                        <p class="text-xs text-slate-500">선택한 백업 파일 내용으로 현재 SSH config와 매크로를 덮어씁니다.</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="mt-5 inline-flex h-9 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                      [disabled]="busy"
+                      (click)="restoreBackup()"
+                    >
+                      <lucide-icon [img]="icons.upload" size="16"></lucide-icon>
+                      .rmgbackup 복원
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  class="mt-5 inline-flex h-9 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                  [disabled]="busy"
-                  (click)="restoreBackup()"
-                >
-                  <lucide-icon [img]="icons.upload" size="16"></lucide-icon>
-                  .rmgbackup 복원
-                </button>
-              </div>
+              </section>
+
+              <section class="border-t border-slate-200 pt-5">
+                <div class="mb-2 flex items-center justify-between">
+                  <div>
+                    <h3 class="text-sm font-semibold text-slate-900">매크로 백업/복원</h3>
+                    <p class="text-xs text-slate-500">Host 매크로는 제외하고 전역 매크로만 다룹니다.</p>
+                  </div>
+                </div>
+
+                <div class="grid gap-4 md:grid-cols-2">
+                  <div class="rounded-lg border border-emerald-200 bg-white p-5">
+                    <div class="flex items-center gap-3">
+                      <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                        <lucide-icon [img]="icons.download" size="20"></lucide-icon>
+                      </div>
+                      <div>
+                        <p class="text-sm font-semibold">매크로 백업</p>
+                        <p class="text-xs text-slate-500">전역 매크로와 기본 매크로 설정만 별도 파일로 저장합니다.</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="mt-5 inline-flex h-9 items-center gap-2 rounded-md bg-emerald-600 px-3 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      [disabled]="busy"
+                      (click)="createMacroBackup()"
+                    >
+                      <lucide-icon [img]="icons.download" size="16"></lucide-icon>
+                      .rmgmacros 만들기
+                    </button>
+                  </div>
+
+                  <div class="rounded-lg border border-amber-200 bg-white p-5">
+                    <div class="flex items-center gap-3">
+                      <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                        <lucide-icon [img]="icons.upload" size="20"></lucide-icon>
+                      </div>
+                      <div>
+                        <p class="text-sm font-semibold">매크로 복원</p>
+                        <p class="text-xs text-slate-500">선택한 매크로 백업 파일로 전역 매크로만 덮어씁니다.</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="mt-5 inline-flex h-9 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                      [disabled]="busy"
+                      (click)="restoreMacroBackup()"
+                    >
+                      <lucide-icon [img]="icons.upload" size="16"></lucide-icon>
+                      .rmgmacros 복원
+                    </button>
+                  </div>
+                </div>
+              </section>
             </div>
 
             <pre class="mt-4 min-h-0 flex-1 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-100">{{ backupLog }}</pre>
@@ -897,7 +1531,7 @@
             <div class="mb-4 flex shrink-0 items-center justify-between">
               <div>
                 <h2 class="text-xl font-semibold">전역 매크로 관리</h2>
-                <p class="mt-1 text-sm text-slate-500">매크로는 Host에 묶이지 않고 전역으로 저장되며, 각 Host에서 선택해 실행합니다.</p>
+                <p class="mt-1 text-sm text-slate-500">전역 매크로만 관리합니다. Host 전용 매크로는 상단 매크로 탭에서 관리합니다.</p>
               </div>
               <div class="flex items-center gap-2">
                 <button
@@ -918,24 +1552,51 @@
 
             <div class="grid min-h-0 flex-1 grid-cols-[260px_minmax(0,1fr)] gap-4">
               <div class="min-h-0 overflow-auto rounded-lg border border-slate-200 bg-white p-2">
-                @for (macro of macros; track macro.id) {
-                  <button
-                    type="button"
-                    class="mb-1 w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-100"
+                @for (macro of globalMacros; track macro.id) {
+                  <div
+                    role="button"
+                    tabindex="0"
+                    draggable="true"
+                    class="mb-1 flex w-full cursor-grab items-center gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-slate-100 active:cursor-grabbing"
                     [class.bg-emerald-50]="macro.id === selectedMacroId"
                     [class.text-emerald-800]="macro.id === selectedMacroId"
+                    [class.ring-2]="macro.id === dragOverMacroId"
+                    [class.ring-slate-900]="macro.id === dragOverMacroId"
+                    [class.opacity-50]="macro.id === draggedMacroId"
                     (click)="selectMacro(macro)"
+                    (keydown.enter)="selectMacro(macro)"
+                    (keydown.space)="selectMacro(macro)"
+                    (dragstart)="onMacroDragStart(macro, $event)"
+                    (dragover)="onMacroDragOver(macro, $event)"
+                    (drop)="onMacroDrop(macro, $event)"
+                    (dragend)="onMacroDragEnd()"
                   >
-                    <span class="block truncate font-medium">{{ macro.name }}</span>
-                    <span class="block truncate text-xs text-slate-500">{{ macro.description || '설명 없음' }}</span>
-                  </button>
+                    <div class="min-w-0 flex-1">
+                      <div class="flex min-w-0 items-center gap-2">
+                        <span class="truncate font-medium">{{ macro.name }}</span>
+                        @if (macro.isDefault) {
+                          <span class="shrink-0 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">기본</span>
+                        }
+                      </div>
+                      <span class="block truncate text-xs text-slate-500">{{ macro.description || '설명 없음' }}</span>
+                    </div>
+                    @if (!macro.isDefault) {
+                      <button
+                        type="button"
+                        class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                        (click)="$event.stopPropagation(); setDefaultMacro(macro)"
+                      >
+                        기본
+                      </button>
+                    }
+                  </div>
                 } @empty {
                   <div class="p-4 text-center text-sm text-slate-500">등록된 매크로 없음</div>
                 }
               </div>
 
               <div class="flex min-h-0 flex-col rounded-lg border border-slate-200 bg-white p-5">
-                <div class="grid shrink-0 grid-cols-2 gap-4">
+                <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_140px] gap-4">
                   <label class="block">
                     <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Name</span>
                     <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="macroDraft.name" placeholder="deploy-api" />
@@ -944,6 +1605,14 @@
                     <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">Description</span>
                     <input class="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" [(ngModel)]="macroDraft.description" placeholder="배포 전 파일 업로드 후 재시작" />
                   </label>
+                  <button
+                    type="button"
+                    class="mt-5 h-10 rounded-md border px-3 text-sm font-medium"
+                    [ngClass]="macroDraft.isDefault ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'"
+                    (click)="toggleMacroDefault()"
+                  >
+                    기본 매크로
+                  </button>
                 </div>
 
                 <div class="mt-5 shrink-0">

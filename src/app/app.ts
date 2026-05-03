@@ -1,11 +1,12 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewInit, ApplicationRef, ChangeDetectorRef, Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
+import { AfterViewInit, ApplicationRef, ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FormsModule } from '@angular/forms';
 import type { editor as MonacoEditor } from 'monaco-editor';
 import {
   Archive,
+  ArrowUp,
   Download,
   FileUp,
   FolderOpen,
@@ -27,12 +28,17 @@ import {
 } from 'lucide-angular';
 import { LucideAngularModule } from 'lucide-angular';
 import type {
+  AppInfo,
   FileTransferResult,
   HostConnectionStatus,
+  KnownHostIssue,
   MacroDefinition,
   MacroUpload,
   RemoteAuthorizedKeyEntry,
   RemoteAuthorizedKeysResult,
+  RemoteFileEntry,
+  RemoteFileListResult,
+  RemoteFileTransferResult,
   RemoteRunEvent,
   RemoteRunResult,
   RawSshConfig,
@@ -43,9 +49,10 @@ import type {
   TerminalEvent,
 } from './ssh-api.types';
 
-type Panel = 'host' | 'execute' | 'terminal' | 'pubkey';
+type MonacoApi = typeof import('monaco-editor/esm/vs/editor/editor.api.js');
+type Panel = 'host' | 'execute' | 'terminal' | 'pubkey' | 'files' | 'macros';
 type WorkspaceMode = 'hosts' | 'settings';
-type SettingsPanel = 'keys' | 'macros' | 'config' | 'backup';
+type SettingsPanel = 'info' | 'keys' | 'macros' | 'config' | 'backup';
 type ExecutionSummary = {
   title: string;
   status: 'idle' | 'running' | 'success' | 'failed';
@@ -65,6 +72,7 @@ type ExecutionState = {
   summary: ExecutionSummary | null;
   activeRunId: string;
   streamKind: 'stdout' | 'stderr' | '';
+  knownHostIssue: KnownHostIssue | null;
 };
 type HostStatusView = HostConnectionStatus | {
   id: string;
@@ -74,6 +82,26 @@ type HostStatusView = HostConnectionStatus | {
   durationMs: number;
   message: string;
   checkedAt: string;
+};
+type FileContextMenuState = {
+  open: boolean;
+  x: number;
+  y: number;
+  entry: RemoteFileEntry | null;
+};
+type FileViewerKind = 'markdown' | 'editor' | 'image';
+type FileViewerTab = {
+  id: string;
+  path: string;
+  name: string;
+  kind: FileViewerKind;
+  language: string;
+  content: string;
+  originalContent: string;
+  html: string;
+  dataUrl: string;
+  mimeType: string;
+  dirty: boolean;
 };
 
 @Component({
@@ -86,9 +114,11 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   @ViewChild('xtermHost') private xtermHost?: ElementRef<HTMLDivElement>;
   @ViewChild('executionLogPane') private executionLogPane?: ElementRef<HTMLPreElement>;
   @ViewChild('macroScriptEditorHost') private macroScriptEditorHost?: ElementRef<HTMLDivElement>;
+  @ViewChild('viewerEditorHost') private viewerEditorHost?: ElementRef<HTMLDivElement>;
 
   protected readonly icons = {
     archive: Archive,
+    arrowUp: ArrowUp,
     download: Download,
     fileUp: FileUp,
     folderOpen: FolderOpen,
@@ -111,7 +141,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   protected activePanel: Panel = 'host';
   protected workspaceMode: WorkspaceMode = 'hosts';
-  protected activeSettingsPanel: SettingsPanel = 'keys';
+  protected activeSettingsPanel: SettingsPanel = 'info';
   protected initializing = true;
   protected busy = false;
   protected toast = '';
@@ -123,6 +153,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   protected proxyJumpDropdownOpen = false;
   protected runMacroSearch = '';
   protected runMacroDropdownOpen = false;
+  protected runInputText = '';
   protected hostTagSearch = '';
   protected hostTagDropdownOpen = false;
   protected hostStatusChecking = false;
@@ -130,6 +161,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   protected runningLabel = '';
   protected draggedHostId = '';
   protected dragOverHostId = '';
+  protected draggedMacroId = '';
+  protected dragOverMacroId = '';
   protected configState: SshConfigState | null = null;
   protected hosts: SshHostEntry[] = [];
   protected selectedHostId = '';
@@ -141,10 +174,26 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   protected selectedMacroId = '';
   protected selectedRunMacroId = '';
   protected macroDraft: MacroDefinition = this.emptyMacro();
+  protected selectedHostMacroId = '';
+  protected hostMacroDraft: MacroDefinition = this.emptyMacro('host');
+  protected appInfo: AppInfo | null = null;
   protected hostPassword = '';
   protected remoteAuthorizedKeys: RemoteAuthorizedKeyEntry[] = [];
   protected remoteKeyStatus: RemoteAuthorizedKeysResult | null = null;
   protected remoteKeyLog = '등록 상태 확인 전입니다.';
+  protected fileRemotePath = '/';
+  protected fileEntries: RemoteFileEntry[] = [];
+  protected fileLog = '파일 목록 조회 전입니다.';
+  protected fileOperationStatus = '';
+  protected fileOperationActive = false;
+  protected fileContextMenu: FileContextMenuState = { open: false, x: 0, y: 0, entry: null };
+  protected selectedFilePaths: string[] = [];
+  protected fileActionDropdownOpen = false;
+  protected fileDragActive = false;
+  protected remoteFileDragPath = '';
+  protected remoteDropTargetPath = '';
+  protected viewerTabs: FileViewerTab[] = [];
+  protected activeViewerId = '';
   protected rawSshConfigPath = '';
   protected rawSshConfigText = '';
   protected rawSshConfigBackupPath = '';
@@ -167,11 +216,22 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private macroEditorChangeDisposable: { dispose(): void } | null = null;
   private macroEditor: MonacoEditor.IStandaloneCodeEditor | null = null;
   private macroEditorModel: MonacoEditor.ITextModel | null = null;
-  private monacoApi: typeof import('monaco-editor/esm/vs/editor/editor.api.js') | null = null;
+  private macroEditorHostElement: HTMLDivElement | null = null;
+  private monacoApi: MonacoApi | null = null;
+  private registeredMonacoLanguages = new Set<string>();
   private macroEditorLayoutFrame = 0;
   private macroEditorLayoutTimeout = 0;
   private macroEditorSyncQueued = false;
   private macroEditorValueSyncing = false;
+  private viewerEditorResizeObserver: ResizeObserver | null = null;
+  private viewerEditorChangeDisposable: { dispose(): void } | null = null;
+  private viewerEditor: MonacoEditor.IStandaloneCodeEditor | null = null;
+  private viewerEditorModel: MonacoEditor.ITextModel | null = null;
+  private viewerEditorTabId = '';
+  private viewerEditorLayoutFrame = 0;
+  private viewerEditorLayoutTimeout = 0;
+  private viewerEditorSyncQueued = false;
+  private viewerEditorValueSyncing = false;
 
   constructor(
     private readonly appRef: ApplicationRef,
@@ -183,12 +243,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.terminalDataUnsubscribe = this.api.onTerminalData((event) => this.handleTerminalData(event));
     this.terminalStatusUnsubscribe = this.api.onTerminalStatus((event) => this.handleTerminalStatus(event));
     this.runEventUnsubscribe = this.api.onRunEvent((event) => this.handleRunEvent(event));
-    await this.refreshAll();
+    await this.refreshAll(true);
   }
 
   ngAfterViewInit(): void {
     this.ensureXterm();
     this.scheduleMacroEditorSync();
+    this.scheduleViewerEditorSync();
   }
 
   ngOnDestroy(): void {
@@ -204,6 +265,47 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.xtermInputDisposable?.dispose();
     this.xterm?.dispose();
     this.disposeMacroEditor();
+    this.disposeViewerEditor();
+  }
+
+  @HostListener('document:keydown', ['$event'])
+  protected handleGlobalKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      this.closeFileContextMenu();
+      return;
+    }
+    if (event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') {
+      return;
+    }
+    if (this.workspaceMode === 'hosts' && this.activePanel === 'files' && this.activeViewer?.kind === 'editor' && !this.busy) {
+      event.preventDefault();
+      void this.saveActiveViewer();
+      return;
+    }
+
+    if (this.workspaceMode !== 'hosts' || this.activePanel !== 'host' || this.busy) {
+      return;
+    }
+
+    event.preventDefault();
+    void this.saveHost();
+  }
+
+  @HostListener('document:click')
+  protected handleDocumentClick(): void {
+    if (this.fileContextMenu.open) {
+      this.closeFileContextMenu();
+    }
+    if (this.fileActionDropdownOpen) {
+      this.fileActionDropdownOpen = false;
+      this.render('files:action-dropdown-close');
+    }
+  }
+
+  @HostListener('document:dragend')
+  @HostListener('document:drop')
+  protected handleDocumentDragFinished(): void {
+    this.clearFileDragState('files:document-drag-finished', true);
   }
 
   protected get selectedHost(): SshHostEntry | undefined {
@@ -271,14 +373,32 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     return host ? `${this.runnableAlias(host)} · ${this.hostSubtitle(host)}` : proxyJump;
   }
 
+  protected get globalMacros(): MacroDefinition[] {
+    return this.macros.filter((macro) => this.isGlobalMacro(macro));
+  }
+
+  protected get selectedHostAlias(): string {
+    return this.runnableAlias(this.editingHost);
+  }
+
+  protected get selectedHostMacros(): MacroDefinition[] {
+    const alias = this.selectedHostAlias;
+    return alias ? this.macros.filter((macro) => this.isHostMacroForAlias(macro, alias)) : [];
+  }
+
+  protected get availableRunMacros(): MacroDefinition[] {
+    const alias = this.selectedHostAlias;
+    return this.macros.filter((macro) => this.isGlobalMacro(macro) || this.isHostMacroForAlias(macro, alias));
+  }
+
   protected get filteredRunMacros(): MacroDefinition[] {
     const query = this.runMacroSearch.trim().toLowerCase();
     if (!query) {
-      return this.macros;
+      return this.availableRunMacros;
     }
 
-    return this.macros.filter((macro) =>
-      [macro.name, macro.description]
+    return this.availableRunMacros.filter((macro) =>
+      [macro.name, macro.description, this.macroScopeLabel(macro)]
         .join(' ')
         .toLowerCase()
         .includes(query),
@@ -286,8 +406,29 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   protected get selectedRunMacroLabel(): string {
-    const selected = this.macros.find((macro) => macro.id === this.selectedRunMacroId);
-    return selected ? selected.name : '전역 매크로 선택';
+    const selected = this.availableRunMacros.find((macro) => macro.id === this.selectedRunMacroId);
+    if (selected) {
+      return `${selected.name} · ${this.macroScopeLabel(selected)}`;
+    }
+    const defaultMacro = this.defaultMacro;
+    return defaultMacro ? `${defaultMacro.name} · 기본` : '전역 매크로 선택';
+  }
+
+  protected get defaultMacro(): MacroDefinition | undefined {
+    return this.globalMacros.find((macro) => macro.isDefault);
+  }
+
+  protected get effectiveRunMacroId(): string {
+    return this.selectedRunMacroId || this.defaultMacro?.id || '';
+  }
+
+  protected get selectedFileCount(): number {
+    return this.selectedFilePaths.length;
+  }
+
+  protected get selectedFileEntries(): RemoteFileEntry[] {
+    const selected = new Set(this.selectedFilePaths);
+    return this.fileEntries.filter((entry) => selected.has(entry.path));
   }
 
   protected get selectedHostLabel(): string {
@@ -348,12 +489,61 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     }
   }
 
+  protected get fileCanGoUp(): boolean {
+    return this.normalizeRemoteFilePath(this.fileRemotePath) !== '/';
+  }
+
+  protected get fileParentPathLabel(): string {
+    return this.parentRemoteFilePath(this.fileRemotePath);
+  }
+
+  protected get remotePathSuggestions(): string[] {
+    const current = this.normalizeRemoteFilePath(this.fileRemotePath || '/');
+    const suggestions = [
+      '/',
+      current,
+      this.parentRemoteFilePath(current),
+      ...this.fileEntries.filter((entry) => this.isRemoteDirectoryLike(entry)).map((entry) => this.normalizeRemoteFilePath(entry.path)),
+    ];
+    return [...new Set(suggestions)].filter(Boolean);
+  }
+
+  protected get activeViewer(): FileViewerTab | null {
+    return this.viewerTabs.find((tab) => tab.id === this.activeViewerId) || this.viewerTabs[0] || null;
+  }
+
+  protected get hasOpenViewer(): boolean {
+    return this.viewerTabs.length > 0;
+  }
+
   protected get executionLog(): string {
     return this.getActiveExecutionState().log;
   }
 
   protected get executionSummary(): ExecutionSummary | null {
     return this.getActiveExecutionState().summary;
+  }
+
+  protected get activeKnownHostIssue(): KnownHostIssue | null {
+    return this.getActiveExecutionState().knownHostIssue;
+  }
+
+  protected get canSendRunInput(): boolean {
+    const state = this.getActiveExecutionState();
+    return Boolean(state.activeRunId && state.summary?.status === 'running');
+  }
+
+  protected get activeHostExecutionRunning(): boolean {
+    return this.isExecutionRunning(this.activeExecutionAlias());
+  }
+
+  protected get allRemoteFilesSelected(): boolean {
+    const entries = this.fileEntries;
+    return entries.length > 0 && entries.every((entry) => this.selectedFilePaths.includes(entry.path));
+  }
+
+  protected get someRemoteFilesSelected(): boolean {
+    return this.fileEntries.some((entry) => this.selectedFilePaths.includes(entry.path)) && !this.allRemoteFilesSelected;
   }
 
   protected get executionSummaryClass(): string {
@@ -396,33 +586,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   protected hostStatus(host: SshHostEntry): HostStatusView | null {
-    return this.hostStatusById.get(host.id) || null;
-  }
-
-  protected hostStatusLabel(status: HostStatusView): string {
-    switch (status.status) {
-      case 'online':
-        return '접속됨';
-      case 'offline':
-        return '실패';
-      case 'checking':
-        return '확인중';
-      default:
-        return '';
-    }
-  }
-
-  protected hostStatusClass(status: HostStatusView): string {
-    switch (status.status) {
-      case 'online':
-        return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
-      case 'offline':
-        return 'bg-rose-50 text-rose-700 ring-1 ring-rose-200';
-      case 'checking':
-        return 'bg-sky-50 text-sky-700 ring-1 ring-sky-200';
-      default:
-        return 'hidden';
-    }
+    return this.hostStatusById.get(this.hostStatusKey(host)) || this.hostStatusById.get(host.id) || null;
   }
 
   protected hostStatusDotClass(status: HostStatusView): string {
@@ -430,9 +594,9 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       case 'online':
         return 'bg-emerald-500';
       case 'offline':
-        return 'bg-rose-500';
+        return 'bg-slate-300';
       case 'checking':
-        return 'animate-pulse bg-sky-500';
+        return 'animate-spin border-2 border-sky-500 border-t-transparent bg-transparent';
       default:
         return 'bg-slate-300';
     }
@@ -448,7 +612,11 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.startupError = '';
     this.render('refreshAll:reset-error');
     await this.withBusy(async () => {
-      await Promise.all([this.loadConfig(), this.loadKeyStatus(), this.loadMacros()]);
+      await Promise.all([this.loadAppInfo(), this.loadConfig(), this.loadKeyStatus(), this.loadMacros()]);
+      if (this.initializing) {
+        this.initializing = false;
+        this.render('refreshAll:base-loaded');
+      }
       if (checkHostStatuses) {
         await this.refreshHostStatuses();
       }
@@ -459,18 +627,24 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   protected selectHost(host: SshHostEntry): void {
     this.clearPasswordIfHostChanged(host);
+    this.runInputText = '';
     this.selectedHostId = host.id;
     this.editingHost = this.cloneHost(host);
     this.selectedRunMacroId = '';
     this.hostTagInput = '';
     this.resetRemoteKeyState();
+    this.resetRemoteFileState();
     this.syncXtermToActiveHost();
+    this.selectFirstHostMacro();
     this.closeDropdowns();
     this.render('selectHost');
+    this.loadRemoteFilesIfVisible();
   }
 
   protected newHost(): void {
     this.hostPassword = '';
+    this.runInputText = '';
+    this.resetRemoteFileState();
     this.selectedHostId = 'new';
     this.editingHost = {
       ...this.emptyHost(),
@@ -482,10 +656,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       identityFile: '~/.ssh/id_rsa',
     };
     this.selectedRunMacroId = '';
+    this.selectedHostMacroId = 'new';
+    this.hostMacroDraft = this.emptyMacro('host', this.runnableAlias(this.editingHost));
     this.activePanel = 'host';
     this.workspaceMode = 'hosts';
     this.resetRemoteKeyState();
     this.syncXtermToActiveHost();
+    this.selectFirstHostMacro();
     this.closeDropdowns();
     this.render('newHost');
   }
@@ -583,6 +760,72 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.render('hostDrag:end');
   }
 
+  protected onMacroDragStart(macro: MacroDefinition, event: DragEvent): void {
+    if (this.busy) {
+      event.preventDefault();
+      return;
+    }
+    this.draggedMacroId = macro.id;
+    this.dragOverMacroId = '';
+    event.dataTransfer?.setData('text/plain', macro.id);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+    this.render('macroDrag:start');
+  }
+
+  protected onMacroDragOver(macro: MacroDefinition, event: DragEvent): void {
+    if (!this.draggedMacroId || this.draggedMacroId === macro.id) {
+      return;
+    }
+    event.preventDefault();
+    this.dragOverMacroId = macro.id;
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    this.render('macroDrag:over');
+  }
+
+  protected async onMacroDrop(target: MacroDefinition, event: DragEvent): Promise<void> {
+    event.preventDefault();
+    const sourceId = this.draggedMacroId || event.dataTransfer?.getData('text/plain') || '';
+    this.draggedMacroId = '';
+    this.dragOverMacroId = '';
+
+    if (!sourceId || sourceId === target.id) {
+      this.render('macroDrag:noop');
+      return;
+    }
+
+    const source = this.globalMacros.find((macro) => macro.id === sourceId);
+    const nextGlobalMacros = this.globalMacros.filter((macro) => macro.id !== sourceId);
+    const hostMacros = this.macros.filter((macro) => !this.isGlobalMacro(macro));
+    const targetIndex = nextGlobalMacros.findIndex((macro) => macro.id === target.id);
+    if (!source || targetIndex < 0) {
+      this.render('macroDrag:missing');
+      return;
+    }
+
+    nextGlobalMacros.splice(targetIndex, 0, source);
+    this.macros = [...nextGlobalMacros, ...hostMacros];
+    this.render('macroDrag:drop-local-order');
+
+    await this.withBusy(async () => {
+      this.macros = await this.api.saveMacros(this.macros);
+      const selected = this.macros.find((macro) => macro.id === this.selectedMacroId);
+      if (selected) {
+        this.macroDraft = this.cloneMacro(selected);
+      }
+      this.render('macroDrag:persisted');
+    }, '매크로 순서 변경 완료');
+  }
+
+  protected onMacroDragEnd(): void {
+    this.draggedMacroId = '';
+    this.dragOverMacroId = '';
+    this.render('macroDrag:end');
+  }
+
   protected setHostTagFilter(tag: string): void {
     this.hostTagFilter = tag;
     this.hostTagDropdownOpen = false;
@@ -654,45 +897,88 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       this.showToast('테스트할 Host alias가 필요합니다.');
       return;
     }
+    if (this.isExecutionRunning(alias)) {
+      this.showToast(`${alias}에서 실행 중인 작업이 있습니다.`);
+      return;
+    }
 
     const runId = this.newId('run');
-    await this.withBusy(async () => {
-      this.runningLabel = `접속 테스트 실행 중: ${alias}`;
-      this.setExecutionSummary('접속 테스트', 'running', alias, '원격 서버에 연결을 시도하고 있습니다.');
-      this.appendPendingLog(`Connection test: ${alias}`, alias, runId);
-      this.render('testConnection:pending');
-      let resultHandled = false;
-      try {
-        const result = await this.api.testConnection({
-          runId,
-          hostAlias: alias,
-          host,
-          password: this.hostPassword,
-        });
-        this.setExecutionSummary(
-          '접속 테스트',
-          result.ok ? 'success' : 'failed',
-          alias,
-          result.ok ? '정상적으로 접속되었습니다.' : '접속에 실패했습니다. 아래 로그를 확인하세요.',
-        );
-        resultHandled = true;
-        this.activePanel = 'execute';
-        this.render('testConnection:result');
-        if (!result.ok) {
-          throw new Error('접속 테스트가 실패했습니다. 로그를 확인하세요.');
-        }
-      } catch (error) {
-        if (!resultHandled) {
-          this.markExecutionError('접속 테스트', alias, error);
-        }
-        throw error;
+    this.getExecutionState(alias).knownHostIssue = null;
+    this.setHostConnectionStatus(host, 'checking', false, '접속 확인 중입니다.');
+    this.setExecutionSummary('접속 테스트', 'running', alias, '원격 서버에 연결을 시도하고 있습니다.');
+    this.appendPendingLog(`Connection test: ${alias}`, alias, runId);
+    this.render('testConnection:pending');
+    let resultHandled = false;
+    try {
+      const result = await this.api.testConnection({
+        runId,
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+      });
+      this.applyConnectionTestStatus(host, result);
+      this.setExecutionSummary(
+        '접속 테스트',
+        result.ok ? 'success' : 'failed',
+        alias,
+        result.ok
+          ? '정상적으로 접속되었습니다.'
+          : result.knownHostIssue
+            ? `known_hosts에 저장된 서버 키와 현재 서버 키가 달라 접속이 차단되었습니다.${result.knownHostIssue.host ? ` 대상: ${result.knownHostIssue.host}` : ''}`
+            : '접속에 실패했습니다. 아래 로그를 확인하세요.',
+      );
+      this.getExecutionState(alias).knownHostIssue = result.knownHostIssue || null;
+      resultHandled = true;
+      this.activePanel = 'execute';
+      this.render('testConnection:result');
+      this.showToast(result.ok ? '접속 테스트 성공' : '접속 테스트가 실패했습니다. 로그를 확인하세요.');
+    } catch (error) {
+      if (!resultHandled) {
+        this.markExecutionError('접속 테스트', alias, error);
       }
-    }, '접속 테스트 성공');
+      this.showToast(this.describeError(error));
+      this.render('testConnection:error');
+    }
+  }
+
+  protected async fixKnownHostIssue(): Promise<void> {
+    const issue = this.activeKnownHostIssue;
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!issue || !alias) {
+      this.showToast('수정할 known_hosts 오류가 없습니다.');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = `known_hosts 오류 수정 중: ${alias}`;
+      const result = await this.api.fixKnownHostIssue({
+        hostAlias: alias,
+        host,
+        knownHostIssue: issue,
+      });
+      const state = this.getExecutionState(alias);
+      state.knownHostIssue = null;
+      this.setExecutionSummary('known_hosts 오류 수정', 'success', alias, result.message);
+      this.appendExecutionLine(
+        state,
+        [
+          '',
+          '## known_hosts fix',
+          `file: ${result.knownHostsPath}`,
+          result.lineNumber ? `removed line: ${result.lineNumber}` : 'removed by ssh-keygen -R',
+          result.message,
+        ].join('\n'),
+      );
+      this.scheduleExecutionLogScroll(alias);
+      this.render('knownHostFix:done');
+    }, 'known_hosts 오류 수정 완료');
   }
 
   protected async runMacroFromEditor(): Promise<void> {
-    if (!this.selectedRunMacroId) {
-      this.showToast('실행할 전역 매크로를 선택하세요.');
+    const macroId = this.effectiveRunMacroId;
+    if (!macroId) {
+      this.showToast('실행할 매크로를 선택하세요.');
       return;
     }
 
@@ -702,41 +988,60 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       this.showToast('매크로를 실행할 Host alias가 필요합니다.');
       return;
     }
+    if (this.isExecutionRunning(alias)) {
+      this.showToast(`${alias}에서 실행 중인 작업이 있습니다.`);
+      return;
+    }
 
     const runId = this.newId('run');
-    await this.withBusy(async () => {
-      this.runningLabel = `매크로 실행 중: ${alias}`;
-      this.setExecutionSummary('매크로 실행', 'running', alias, '원격 서버에서 매크로를 실행하고 있습니다.');
-      this.appendPendingLog(`Macro: ${this.selectedRunMacroId} @ ${alias}`, alias, runId);
-      this.render('runMacro:pending');
-      let resultHandled = false;
-      try {
-        const result = await this.api.runMacro({
-          runId,
-          hostAlias: alias,
-          host,
-          macroId: this.selectedRunMacroId,
-          password: this.hostPassword,
-        });
-        this.setExecutionSummary(
-          '매크로 실행',
-          result.ok ? 'success' : 'failed',
-          alias,
-          result.ok ? '매크로 실행이 완료되었습니다.' : '매크로 실행에 실패했습니다. 아래 로그를 확인하세요.',
-        );
-        resultHandled = true;
-        this.activePanel = 'execute';
-        this.render('runMacro:result');
-        if (!result.ok) {
-          throw new Error('매크로 실행이 실패했습니다. 로그를 확인하세요.');
-        }
-      } catch (error) {
-        if (!resultHandled) {
-          this.markExecutionError('매크로 실행', alias, error);
-        }
-        throw error;
+    this.setExecutionSummary('매크로 실행', 'running', alias, '원격 서버에서 매크로를 실행하고 있습니다.');
+    this.appendPendingLog(`Macro: ${macroId} @ ${alias}`, alias, runId);
+    this.render('runMacro:pending');
+    let resultHandled = false;
+    try {
+      const result = await this.api.runMacro({
+        runId,
+        hostAlias: alias,
+        host,
+        macroId,
+        password: this.hostPassword,
+      });
+      this.setExecutionSummary(
+        '매크로 실행',
+        result.ok ? 'success' : 'failed',
+        alias,
+        result.ok ? '매크로 실행이 완료되었습니다.' : '매크로 실행에 실패했습니다. 아래 로그를 확인하세요.',
+      );
+      resultHandled = true;
+      this.activePanel = 'execute';
+      this.render('runMacro:result');
+      this.showToast(result.ok ? '매크로 실행 완료' : '매크로 실행이 실패했습니다. 로그를 확인하세요.');
+    } catch (error) {
+      if (!resultHandled) {
+        this.markExecutionError('매크로 실행', alias, error);
       }
-    }, '매크로 실행 완료');
+      this.showToast(this.describeError(error));
+      this.render('runMacro:error');
+    }
+  }
+
+  protected async sendRunInput(input = this.runInputText): Promise<void> {
+    const state = this.getActiveExecutionState();
+    const value = input.endsWith('\n') ? input : `${input}\n`;
+    if (!this.canSendRunInput || !state.activeRunId || !input.trim()) {
+      return;
+    }
+
+    try {
+      await this.api.sendRunInput({ runId: state.activeRunId, input: value });
+      this.appendExecutionLine(state, `stdin: <입력 전송됨, ${value.length} bytes>`);
+      this.runInputText = '';
+      this.scheduleExecutionLogScroll(state.hostAlias);
+      this.render('runInput:sent');
+    } catch (error) {
+      this.showToast(this.describeError(error));
+      this.render('runInput:error');
+    }
   }
 
   protected async connectTerminal(): Promise<void> {
@@ -808,6 +1113,826 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     await this.api.writeTerminal({ sessionId: state.sessionId, data: '\u0003' }).catch((error) => {
       this.showToast(this.describeError(error));
     });
+  }
+
+  protected async loadRemoteFiles(remotePath = this.fileRemotePath): Promise<void> {
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('파일을 조회할 Host alias가 필요합니다.');
+      return;
+    }
+
+    const targetPath = this.normalizeRemoteFilePath(remotePath);
+    await this.withBusy(async () => {
+      this.runningLabel = `파일 목록 조회 중: ${alias}:${targetPath}`;
+      this.fileLog = `목록 조회 중: ${targetPath}`;
+      this.render('files:list-pending');
+      const result = await this.api.listRemoteFiles({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        path: targetPath,
+      });
+      this.applyRemoteFileList(result);
+      this.render('files:list');
+    });
+  }
+
+  protected async openRemoteDirectory(entry: RemoteFileEntry): Promise<void> {
+    if (!this.isRemoteDirectoryLike(entry)) {
+      return;
+    }
+    await this.loadRemoteFiles(entry.path);
+  }
+
+  protected async activateRemoteEntry(entry: RemoteFileEntry): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    if (this.isRemoteDirectoryLike(entry)) {
+      await this.openRemoteDirectory(entry);
+      return;
+    }
+    if (this.isMarkdownEntry(entry)) {
+      await this.openRemoteViewer(entry, 'markdown');
+      return;
+    }
+    if (this.isImageEntry(entry)) {
+      await this.openRemoteViewer(entry, 'image');
+      return;
+    }
+    if (this.isTextEditorEntry(entry)) {
+      await this.openRemoteViewer(entry, 'editor');
+      return;
+    }
+    await this.downloadRemoteEntry(entry);
+  }
+
+  protected remoteEntryActionTitle(entry: RemoteFileEntry): string {
+    if (this.isRemoteDirectoryLike(entry)) {
+      return '열기';
+    }
+    if (this.isMarkdownEntry(entry)) {
+      return 'Markdown 미리보기';
+    }
+    if (this.isImageEntry(entry)) {
+      return '이미지 미리보기';
+    }
+    if (this.isTextEditorEntry(entry)) {
+      return '편집';
+    }
+    return '다운로드';
+  }
+
+  protected async goRemoteParent(): Promise<void> {
+    await this.loadRemoteFiles(this.parentRemoteFilePath(this.fileRemotePath));
+  }
+
+  protected dismissFileOperationStatus(): void {
+    if (this.fileOperationActive) {
+      return;
+    }
+    this.fileOperationStatus = '';
+    this.fileOperationActive = false;
+    this.render('fileOperation:dismiss');
+  }
+
+  protected async downloadRemoteEntry(entry: RemoteFileEntry): Promise<void> {
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('다운로드할 Host alias가 필요합니다.');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = `다운로드 중: ${entry.path}`;
+      this.fileLog = `다운로드 중: ${entry.path}`;
+      this.setFileOperationStatus(`다운로드 준비 중: ${entry.path}`, true);
+      this.render('files:download-pending');
+      const result = await this.api.downloadRemoteFile({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePath: entry.path,
+      });
+      this.writeFileTransferLog('다운로드', result);
+      if (result.ok && !result.canceled) {
+        this.showToast(result.message);
+      }
+      this.render('files:download');
+    });
+  }
+
+  protected async uploadRemoteEntries(): Promise<void> {
+    const localPaths = await this.api.selectUploadPaths();
+    if (localPaths.length === 0) {
+      return;
+    }
+
+    await this.uploadLocalPathsToRemote(localPaths, this.fileRemotePath);
+  }
+
+  protected isRemoteFileSelected(entry: RemoteFileEntry): boolean {
+    return this.selectedFilePaths.includes(entry.path);
+  }
+
+  protected toggleRemoteFileSelection(entry: RemoteFileEntry, event?: Event): void {
+    event?.stopPropagation();
+    const selected = new Set(this.selectedFilePaths);
+    if (selected.has(entry.path)) {
+      selected.delete(entry.path);
+    } else {
+      selected.add(entry.path);
+    }
+    this.selectedFilePaths = [...selected];
+    this.render('files:selection-toggle');
+  }
+
+  protected toggleAllRemoteFileSelection(event?: Event): void {
+    event?.stopPropagation();
+    const selected = new Set(this.selectedFilePaths);
+    const paths = this.fileEntries.map((entry) => entry.path);
+    if (paths.length === 0) {
+      return;
+    }
+
+    if (paths.every((item) => selected.has(item))) {
+      paths.forEach((item) => selected.delete(item));
+    } else {
+      paths.forEach((item) => selected.add(item));
+    }
+    this.selectedFilePaths = [...selected];
+    this.render('files:selection-toggle-all');
+  }
+
+  protected toggleFileActionDropdown(): void {
+    if (this.selectedFileCount === 0 || this.busy) {
+      return;
+    }
+    this.fileActionDropdownOpen = !this.fileActionDropdownOpen;
+    this.render('files:action-dropdown');
+  }
+
+  protected clearRemoteFileSelection(): void {
+    if (this.selectedFilePaths.length === 0) {
+      return;
+    }
+    this.selectedFilePaths = [];
+    this.fileActionDropdownOpen = false;
+    this.render('files:selection-clear');
+  }
+
+  protected async downloadSelectedRemoteEntries(): Promise<void> {
+    const paths = [...this.selectedFilePaths];
+    if (paths.length === 0) {
+      return;
+    }
+
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('다운로드할 Host alias가 필요합니다.');
+      return;
+    }
+
+    this.fileActionDropdownOpen = false;
+    await this.withBusy(async () => {
+      this.runningLabel = `선택 항목 다운로드 중: ${paths.length}개`;
+      this.fileLog = `선택 항목 다운로드 중: ${paths.length}개`;
+      this.setFileOperationStatus(`선택 항목 ${paths.length}개 다운로드 준비 중`, true);
+      this.render('files:batch-download-pending');
+      const result = await this.api.downloadRemoteFiles({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePaths: paths,
+      });
+      this.writeFileTransferLog('선택 다운로드', result);
+      if (result.ok && !result.canceled) {
+        this.clearRemoteFileSelection();
+        this.showToast(result.message);
+      }
+      this.render('files:batch-download');
+    });
+  }
+
+  protected async deleteSelectedRemoteEntries(): Promise<void> {
+    const paths = [...this.selectedFilePaths];
+    if (paths.length === 0) {
+      return;
+    }
+    if (!confirm(`선택한 ${paths.length}개 원격 항목을 삭제할까요?`)) {
+      return;
+    }
+
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('삭제할 Host alias가 필요합니다.');
+      return;
+    }
+
+    this.fileActionDropdownOpen = false;
+    await this.withBusy(async () => {
+      this.runningLabel = `선택 항목 삭제 중: ${paths.length}개`;
+      this.fileLog = `선택 항목 삭제 중: ${paths.length}개`;
+      this.render('files:batch-delete-pending');
+      const result = await this.api.deleteRemoteFiles({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePaths: paths,
+      });
+      this.writeFileTransferLog('선택 삭제', result);
+      if (result.ok && !result.canceled) {
+        paths.forEach((path) => this.closeViewerTabsForPath(path));
+        this.clearRemoteFileSelection();
+        const listResult = await this.api.listRemoteFiles({
+          hostAlias: alias,
+          host,
+          password: this.hostPassword,
+          path: this.fileRemotePath,
+        });
+        this.applyRemoteFileList(listResult);
+        this.showToast(result.message);
+      }
+      this.render('files:batch-delete');
+    });
+  }
+
+  protected async onFilePaneDragOver(event: DragEvent): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    event.preventDefault();
+    const isRemoteMove = this.isRemoteDragEvent(event);
+    const hasLocalFiles = this.hasLocalFileDrag(event);
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = isRemoteMove ? 'move' : 'copy';
+    }
+    this.fileDragActive = hasLocalFiles && !isRemoteMove;
+    this.render('files:drag-over');
+  }
+
+  protected onFilePaneDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const nextTarget = event.relatedTarget as Node | null;
+    if (!current || !nextTarget || !current.contains(nextTarget)) {
+      this.clearFileDragState('files:drag-leave');
+    }
+  }
+
+  protected async onFilePaneDrop(event: DragEvent): Promise<void> {
+    event.preventDefault();
+    event.stopPropagation();
+    this.fileDragActive = false;
+    this.remoteDropTargetPath = '';
+    const remoteSourcePath = event.dataTransfer?.getData('application/x-remote-mgmt-path') || this.remoteFileDragPath;
+    this.remoteFileDragPath = '';
+    if (remoteSourcePath) {
+      await this.moveRemotePathTo(remoteSourcePath, this.fileRemotePath);
+      return;
+    }
+
+    const localPaths = await this.droppedLocalPaths(event);
+    if (localPaths.length > 0) {
+      await this.uploadLocalPathsToRemote(localPaths, this.fileRemotePath);
+    }
+  }
+
+  protected onRemoteEntryDragStart(entry: RemoteFileEntry, event: DragEvent): void {
+    if (this.busy) {
+      event.preventDefault();
+      return;
+    }
+    this.remoteFileDragPath = entry.path;
+    event.dataTransfer?.setData('application/x-remote-mgmt-path', entry.path);
+    event.dataTransfer?.setData('text/plain', entry.path);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+    this.render('files:remote-drag-start');
+  }
+
+  protected onRemoteEntryDragEnd(): void {
+    this.remoteFileDragPath = '';
+    this.remoteDropTargetPath = '';
+    this.fileDragActive = false;
+    this.render('files:remote-drag-end');
+  }
+
+  protected onRemoteDirectoryDragOver(entry: RemoteFileEntry, event: DragEvent): void {
+    if (this.busy || !this.isRemoteDirectoryLike(entry)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.remoteDropTargetPath = entry.path;
+    this.fileDragActive = this.hasLocalFileDrag(event) && !this.isRemoteDragEvent(event);
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = this.remoteFileDragPath ? 'move' : 'copy';
+    }
+    this.render('files:remote-dir-drag-over');
+  }
+
+  protected async onRemoteDirectoryDrop(entry: RemoteFileEntry, event: DragEvent): Promise<void> {
+    if (!this.isRemoteDirectoryLike(entry)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const targetPath = entry.path;
+    const remoteSourcePath = event.dataTransfer?.getData('application/x-remote-mgmt-path') || this.remoteFileDragPath;
+    this.remoteFileDragPath = '';
+    this.remoteDropTargetPath = '';
+    this.fileDragActive = false;
+    if (remoteSourcePath) {
+      await this.moveRemotePathTo(remoteSourcePath, targetPath);
+      return;
+    }
+
+    const localPaths = await this.droppedLocalPaths(event);
+    if (localPaths.length > 0) {
+      await this.uploadLocalPathsToRemote(localPaths, targetPath);
+    }
+  }
+
+  protected onRemoteParentDragOver(event: DragEvent): void {
+    if (this.busy || !this.fileCanGoUp || !this.isRemoteDragEvent(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.remoteDropTargetPath = this.fileParentPathLabel;
+    this.fileDragActive = false;
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    this.render('files:remote-parent-drag-over');
+  }
+
+  protected async onRemoteParentDrop(event: DragEvent): Promise<void> {
+    const remoteSourcePath = event.dataTransfer?.getData('application/x-remote-mgmt-path') || this.remoteFileDragPath;
+    if (!this.fileCanGoUp || !remoteSourcePath) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    const targetPath = this.fileParentPathLabel;
+    this.remoteFileDragPath = '';
+    this.remoteDropTargetPath = '';
+    this.fileDragActive = false;
+    await this.moveRemotePathTo(remoteSourcePath, targetPath);
+  }
+
+  protected openFileContextMenu(entry: RemoteFileEntry, event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.fileContextMenu = {
+      open: true,
+      x: Math.min(event.clientX, window.innerWidth - 180),
+      y: Math.min(event.clientY, window.innerHeight - 108),
+      entry,
+    };
+    this.render('files:context-open');
+  }
+
+  protected closeFileContextMenu(): void {
+    if (!this.fileContextMenu.open) {
+      return;
+    }
+    this.fileContextMenu = { open: false, x: 0, y: 0, entry: null };
+    this.render('files:context-close');
+  }
+
+  protected async renameContextRemoteEntry(): Promise<void> {
+    const entry = this.fileContextMenu.entry;
+    this.closeFileContextMenu();
+    if (!entry) {
+      return;
+    }
+
+    const nextName = prompt('새 이름', entry.name)?.trim();
+    if (!nextName || nextName === entry.name) {
+      return;
+    }
+    if (nextName.includes('/')) {
+      this.showToast('이름에는 / 문자를 사용할 수 없습니다.');
+      return;
+    }
+
+    await this.moveRemotePathTo(entry.path, this.remoteJoin(this.parentRemoteFilePath(entry.path), nextName));
+  }
+
+  protected async downloadContextRemoteEntry(): Promise<void> {
+    const entry = this.fileContextMenu.entry;
+    this.closeFileContextMenu();
+    if (entry) {
+      await this.downloadRemoteEntry(entry);
+    }
+  }
+
+  protected async deleteContextRemoteEntry(): Promise<void> {
+    const entry = this.fileContextMenu.entry;
+    this.closeFileContextMenu();
+    if (!entry) {
+      return;
+    }
+    if (!confirm(`${entry.name} 항목을 삭제할까요?`)) {
+      return;
+    }
+    await this.deleteRemoteEntry(entry);
+  }
+
+  protected isMarkdownEntry(entry: RemoteFileEntry): boolean {
+    return !this.isRemoteDirectoryLike(entry) && /\.(md|markdown)$/i.test(entry.name);
+  }
+
+  protected isImageEntry(entry: RemoteFileEntry): boolean {
+    return !this.isRemoteDirectoryLike(entry) && /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(entry.name);
+  }
+
+  protected isTextEditorEntry(entry: RemoteFileEntry): boolean {
+    return !this.isRemoteDirectoryLike(entry) && Boolean(this.viewerLanguageForName(entry.name));
+  }
+
+  protected isViewerOpenPath(pathValue: string): boolean {
+    const path = this.normalizeRemoteFilePath(pathValue);
+    return this.viewerTabs.some((tab) => tab.path === path);
+  }
+
+  protected selectViewerTab(tab: FileViewerTab): void {
+    this.activeViewerId = tab.id;
+    this.render('viewer:select');
+  }
+
+  protected closeViewerTab(tab: FileViewerTab, event?: Event): void {
+    event?.stopPropagation();
+    const index = this.viewerTabs.findIndex((item) => item.id === tab.id);
+    if (index < 0) {
+      return;
+    }
+
+    this.viewerTabs.splice(index, 1);
+    if (this.activeViewerId === tab.id) {
+      this.activeViewerId = this.viewerTabs[Math.min(index, this.viewerTabs.length - 1)]?.id || '';
+    }
+    this.render('viewer:close');
+  }
+
+  protected async editViewerTab(tab: FileViewerTab): Promise<void> {
+    if (tab.kind !== 'markdown') {
+      return;
+    }
+
+    tab.kind = 'editor';
+    tab.language = 'markdown';
+    tab.html = '';
+    tab.dirty = tab.content !== tab.originalContent;
+    this.activeViewerId = tab.id;
+    this.render('viewer:edit-markdown');
+  }
+
+  protected async saveActiveViewer(): Promise<void> {
+    const tab = this.activeViewer;
+    if (!tab || tab.kind !== 'editor' || this.busy) {
+      return;
+    }
+
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('저장할 Host alias가 필요합니다.');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = `원격 파일 저장 중: ${tab.path}`;
+      this.fileLog = `저장 중: ${tab.path}`;
+      this.render('viewer:save-pending');
+      const result = await this.api.writeRemoteFileText({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePath: tab.path,
+        content: tab.content,
+      });
+      this.writeFileTransferLog('저장', result);
+      if (result.ok) {
+        tab.originalContent = tab.content;
+        tab.dirty = false;
+        this.showToast(result.message);
+      }
+      this.render('viewer:save');
+    });
+  }
+
+  private async deleteRemoteEntry(entry: RemoteFileEntry): Promise<void> {
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('삭제할 Host alias가 필요합니다.');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = `삭제 중: ${entry.path}`;
+      this.fileLog = `삭제 중: ${entry.path}`;
+      this.render('files:delete-pending');
+      const result = await this.api.deleteRemoteFile({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePath: entry.path,
+      });
+      this.writeFileTransferLog('삭제', result);
+      if (result.ok && !result.canceled) {
+        this.showToast(result.message);
+        this.closeViewerTabsForPath(entry.path);
+        const listResult = await this.api.listRemoteFiles({
+          hostAlias: alias,
+          host,
+          password: this.hostPassword,
+          path: this.fileRemotePath,
+        });
+        this.applyRemoteFileList(listResult);
+      }
+      this.render('files:delete');
+    });
+  }
+
+  private async uploadLocalPathsToRemote(localPaths: string[], remotePathValue: string): Promise<void> {
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('업로드할 Host alias가 필요합니다.');
+      return;
+    }
+
+    const remotePath = this.normalizeRemoteFilePath(remotePathValue);
+    await this.withBusy(async () => {
+      this.runningLabel = `업로드 중: ${alias}:${remotePath}`;
+      this.fileLog = `${localPaths.length}개 항목 업로드 중: ${remotePath}`;
+      this.setFileOperationStatus(`${localPaths.length}개 항목 업로드 중: ${remotePath}`, true);
+      this.render('files:upload-pending');
+      const result = await this.api.uploadRemoteFiles({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePath,
+        localPaths,
+      });
+      this.writeFileTransferLog('업로드', result);
+      if (result.ok && !result.canceled) {
+        this.showToast(result.message);
+        const listResult = await this.api.listRemoteFiles({
+          hostAlias: alias,
+          host,
+          password: this.hostPassword,
+          path: remotePath,
+        });
+        this.applyRemoteFileList(listResult);
+      }
+      this.render('files:upload');
+    });
+  }
+
+  private async moveRemotePathTo(sourcePathValue: string, targetPathValue: string): Promise<void> {
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('이동할 Host alias가 필요합니다.');
+      return;
+    }
+
+    const sourcePath = this.normalizeRemoteFilePath(sourcePathValue);
+    const targetPath = this.normalizeRemoteFilePath(targetPathValue);
+    if (sourcePath === targetPath || this.parentRemoteFilePath(sourcePath) === targetPath) {
+      this.showToast('현재 위치와 같은 경로로는 이동할 수 없습니다.');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = `이동 중: ${sourcePath}`;
+      this.fileLog = `이동 중: ${sourcePath} -> ${targetPath}`;
+      this.setFileOperationStatus(`이동 중: ${sourcePath} -> ${targetPath}`, true);
+      this.render('files:move-pending');
+      const result = await this.api.moveRemoteFile({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        sourcePath,
+        targetPath,
+      });
+      this.writeFileTransferLog('이동', result);
+      if (result.ok && !result.canceled) {
+        this.showToast(result.message);
+        this.closeViewerTabsForPath(sourcePath);
+        const listResult = await this.api.listRemoteFiles({
+          hostAlias: alias,
+          host,
+          password: this.hostPassword,
+          path: this.fileRemotePath,
+        });
+        this.applyRemoteFileList(listResult);
+      }
+      this.render('files:move');
+    });
+  }
+
+  private async openRemoteViewer(entry: RemoteFileEntry, kind: FileViewerKind): Promise<void> {
+    const host = this.cloneHost(this.editingHost);
+    const alias = this.runnableAlias(host);
+    if (!alias) {
+      this.showToast('파일을 열 Host alias가 필요합니다.');
+      return;
+    }
+
+    const existing = this.viewerTabs.find((tab) => tab.path === entry.path);
+    if (existing) {
+      this.activeViewerId = existing.id;
+      this.render('viewer:select-existing');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = `파일 열기: ${entry.path}`;
+      this.fileLog = `파일 읽는 중: ${entry.path}`;
+      this.render('viewer:pending');
+
+      if (kind === 'image') {
+        const result = await this.api.readRemoteFileData({
+          hostAlias: alias,
+          host,
+          password: this.hostPassword,
+          remotePath: entry.path,
+        });
+        const tab = this.createViewerTab({
+          path: result.remotePath,
+          name: entry.name,
+          kind: 'image',
+          mimeType: result.mimeType,
+          dataUrl: `data:${result.mimeType};base64,${result.base64}`,
+        });
+        this.viewerTabs.push(tab);
+        this.activeViewerId = tab.id;
+        this.fileLog = result.message;
+        this.render('viewer:image-open');
+        return;
+      }
+
+      const result = await this.api.readRemoteFileText({
+        hostAlias: alias,
+        host,
+        password: this.hostPassword,
+        remotePath: entry.path,
+      });
+      const language = kind === 'markdown' ? 'markdown' : this.viewerLanguageForName(entry.name) || 'plaintext';
+      const tab = this.createViewerTab({
+        path: result.remotePath,
+        name: entry.name,
+        kind,
+        language,
+        content: result.content,
+        originalContent: result.content,
+        html: kind === 'markdown' ? this.renderMarkdown(result.content) : '',
+      });
+      this.viewerTabs.push(tab);
+      this.activeViewerId = tab.id;
+      this.fileLog = result.message;
+      this.render(`viewer:${kind}-open`);
+    });
+  }
+
+  private createViewerTab(partial: Partial<FileViewerTab> & Pick<FileViewerTab, 'path' | 'name' | 'kind'>): FileViewerTab {
+    const path = this.normalizeRemoteFilePath(partial.path);
+    const content = partial.content || '';
+    return {
+      id: this.newId('viewer'),
+      path,
+      name: partial.name || path.split('/').filter(Boolean).pop() || path,
+      kind: partial.kind,
+      language: partial.language || 'plaintext',
+      content,
+      originalContent: partial.originalContent ?? content,
+      html: partial.html || '',
+      dataUrl: partial.dataUrl || '',
+      mimeType: partial.mimeType || '',
+      dirty: partial.dirty || false,
+    };
+  }
+
+  private closeViewerTabsForPath(pathValue: string): void {
+    const path = this.normalizeRemoteFilePath(pathValue);
+    const prefix = path === '/' ? '/' : `${path}/`;
+    const activeBefore = this.activeViewerId;
+    this.viewerTabs = this.viewerTabs.filter((tab) => tab.path !== path && !tab.path.startsWith(prefix));
+    if (this.activeViewerId && !this.viewerTabs.some((tab) => tab.id === this.activeViewerId)) {
+      this.activeViewerId = this.viewerTabs[0]?.id || '';
+    }
+    if (activeBefore !== this.activeViewerId || this.viewerTabs.length === 0) {
+      this.render('viewer:close-path');
+    }
+  }
+
+  private viewerLanguageForName(name: string): string {
+    const lowerName = String(name || '').toLowerCase();
+    const baseName = lowerName.split('/').pop() || lowerName;
+    const ext = baseName.includes('.') ? baseName.slice(baseName.lastIndexOf('.')) : '';
+    const extensionLanguages: Record<string, string> = {
+      '.bash': 'shell',
+      '.bat': 'bat',
+      '.c': 'c',
+      '.cc': 'cpp',
+      '.cjs': 'javascript',
+      '.clj': 'clojure',
+      '.conf': 'ini',
+      '.cpp': 'cpp',
+      '.cs': 'csharp',
+      '.css': 'css',
+      '.csv': 'csv',
+      '.cts': 'typescript',
+      '.dockerfile': 'dockerfile',
+      '.env': 'ini',
+      '.go': 'go',
+      '.gql': 'graphql',
+      '.graphql': 'graphql',
+      '.h': 'cpp',
+      '.hcl': 'hcl',
+      '.hpp': 'cpp',
+      '.htm': 'html',
+      '.html': 'html',
+      '.ini': 'ini',
+      '.java': 'java',
+      '.js': 'javascript',
+      '.json': 'json',
+      '.jsonc': 'json',
+      '.jsx': 'javascript',
+      '.kt': 'kotlin',
+      '.less': 'less',
+      '.log': 'plaintext',
+      '.lua': 'lua',
+      '.mjs': 'javascript',
+      '.md': 'markdown',
+      '.mdx': 'mdx',
+      '.mts': 'typescript',
+      '.php': 'php',
+      '.pl': 'perl',
+      '.properties': 'ini',
+      '.ps1': 'powershell',
+      '.py': 'python',
+      '.rb': 'ruby',
+      '.rs': 'rust',
+      '.scss': 'scss',
+      '.sh': 'shell',
+      '.sql': 'sql',
+      '.swift': 'swift',
+      '.svelte': 'html',
+      '.toml': 'ini',
+      '.ts': 'typescript',
+      '.tsx': 'typescript',
+      '.txt': 'plaintext',
+      '.vue': 'html',
+      '.xml': 'xml',
+      '.yaml': 'yaml',
+      '.yml': 'yaml',
+      '.zsh': 'shell',
+    };
+    const specialNames: Record<string, string> = {
+      '.bash_profile': 'shell',
+      '.bashrc': 'shell',
+      '.dockerignore': 'plaintext',
+      '.editorconfig': 'ini',
+      '.gitconfig': 'ini',
+      '.gitignore': 'plaintext',
+      '.npmrc': 'ini',
+      '.zprofile': 'shell',
+      '.zshrc': 'shell',
+      'dockerfile': 'dockerfile',
+      'makefile': 'makefile',
+    };
+    return specialNames[baseName] || extensionLanguages[ext] || '';
+  }
+
+  private async droppedLocalPaths(event: DragEvent): Promise<string[]> {
+    const files = Array.from(event.dataTransfer?.files || []);
+    const paths = files
+      .map((file) => this.api.getDroppedFilePath(file) || (file as File & { path?: string }).path || '')
+      .filter(Boolean);
+    return [...new Set(paths)];
+  }
+
+  private isRemoteDragEvent(event: DragEvent): boolean {
+    const types = Array.from(event.dataTransfer?.types || []);
+    return Boolean(this.remoteFileDragPath || types.includes('application/x-remote-mgmt-path'));
+  }
+
+  private hasLocalFileDrag(event: DragEvent): boolean {
+    const types = Array.from(event.dataTransfer?.types || []);
+    return types.includes('Files') || (event.dataTransfer?.files?.length || 0) > 0;
   }
 
   protected async inspectRemotePublicKeys(): Promise<void> {
@@ -940,7 +2065,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   protected newMacro(): void {
     this.selectedMacroId = 'new';
-    this.macroDraft = this.emptyMacro();
+    this.macroDraft = this.emptyMacro('global');
     this.workspaceMode = 'settings';
     this.activeSettingsPanel = 'macros';
     this.render('newMacro');
@@ -979,9 +2104,12 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.selectedHostId = host.id;
     this.editingHost = this.cloneHost(host);
     this.resetRemoteKeyState();
+    this.resetRemoteFileState();
     this.syncXtermToActiveHost();
+    this.selectFirstHostMacro();
     this.closeDropdowns();
     this.render('chooseExecutionHost');
+    this.loadRemoteFilesIfVisible();
   }
 
   protected toggleProxyJumpDropdown(): void {
@@ -1001,7 +2129,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   protected toggleRunMacroDropdown(): void {
-    if (this.busy || this.macros.length === 0) {
+    if (this.busy || this.availableRunMacros.length === 0) {
       return;
     }
 
@@ -1020,8 +2148,131 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.render('runMacroDropdown:select');
   }
 
+  protected macroScopeLabel(macro: MacroDefinition): string {
+    return macro.scope === 'host' ? 'Host' : '전역';
+  }
+
+  protected newHostMacro(): void {
+    const alias = this.selectedHostAlias;
+    if (!alias) {
+      this.showToast('Host 매크로를 만들 Host alias가 필요합니다.');
+      return;
+    }
+    this.selectedHostMacroId = 'new';
+    this.hostMacroDraft = this.emptyMacro('host', alias);
+    this.render('hostMacro:new');
+  }
+
+  protected selectHostMacro(macro: MacroDefinition): void {
+    this.selectedHostMacroId = macro.id;
+    this.hostMacroDraft = this.cloneMacro(macro);
+    this.render('hostMacro:select');
+  }
+
+  protected addHostMacroUpload(): void {
+    this.hostMacroDraft.uploads = [...this.hostMacroDraft.uploads, { localPath: '', remotePath: '' }];
+    this.render('hostMacro:addUpload');
+  }
+
+  protected removeHostMacroUpload(index: number): void {
+    this.hostMacroDraft.uploads = this.hostMacroDraft.uploads.filter((_, itemIndex) => itemIndex !== index);
+    this.render('hostMacro:removeUpload');
+  }
+
+  protected async chooseHostMacroUploadPath(upload: MacroUpload): Promise<void> {
+    const paths = await this.api.selectUploadPaths();
+    if (paths.length > 0) {
+      upload.localPath = paths[0];
+      this.render('hostMacro:chooseUploadPath');
+    }
+  }
+
+  protected async saveHostMacro(): Promise<void> {
+    const alias = this.selectedHostAlias;
+    if (!alias) {
+      this.showToast('Host 매크로를 저장할 Host alias가 필요합니다.');
+      return;
+    }
+
+    const draft = {
+      ...this.cloneMacro(this.hostMacroDraft),
+      scope: 'host' as const,
+      hostAlias: alias,
+      isDefault: false,
+    };
+    if (!draft.id) {
+      draft.id = this.newId('macro');
+    }
+    if (!draft.name.trim()) {
+      this.showToast('Host 매크로 이름을 입력하세요.');
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.macros = await this.api.saveMacro(draft);
+      this.selectedHostMacroId = draft.id;
+      this.hostMacroDraft = this.cloneMacro(this.macros.find((macro) => macro.id === draft.id) || draft);
+      this.render('hostMacro:save');
+    }, 'Host 매크로 저장 완료');
+  }
+
+  protected async deleteHostMacro(): Promise<void> {
+    if (!this.selectedHostMacroId || this.selectedHostMacroId === 'new') {
+      return;
+    }
+    if (!confirm(`${this.hostMacroDraft.name} Host 매크로를 삭제할까요?`)) {
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.macros = await this.api.deleteMacro(this.selectedHostMacroId);
+      this.selectFirstHostMacro();
+      this.render('hostMacro:delete');
+    }, 'Host 매크로 삭제 완료');
+  }
+
+  protected clearHostPassword(): void {
+    this.hostPassword = '';
+    this.render('hostPassword:clear');
+  }
+
+  protected async setDefaultMacro(macro: MacroDefinition): Promise<void> {
+    this.macros = this.macros.map((item) => ({ ...item, isDefault: this.isGlobalMacro(item) && item.id === macro.id }));
+    this.macroDraft = { ...this.macroDraft, isDefault: this.macroDraft.id === macro.id };
+    this.render('macroDefault:local');
+    await this.withBusy(async () => {
+      this.macros = await this.api.saveMacros(this.macros);
+      const selected = this.macros.find((item) => item.id === this.selectedMacroId);
+      if (selected) {
+        this.macroDraft = this.cloneMacro(selected);
+      }
+      this.render('macroDefault:saved');
+    }, '기본 매크로 설정 완료');
+  }
+
+  protected async toggleMacroDefault(): Promise<void> {
+    if (!this.macroDraft.id || this.selectedMacroId === 'new') {
+      this.macroDraft.isDefault = Boolean(this.macroDraft.isDefault);
+      this.render('macroDefault:draft');
+      return;
+    }
+
+    if (this.macroDraft.isDefault) {
+      this.macros = this.macros.map((item) => ({ ...item, isDefault: false }));
+      this.macroDraft.isDefault = false;
+      this.render('macroDefault:unset-local');
+      await this.withBusy(async () => {
+        this.macros = await this.api.saveMacros(this.macros);
+        this.render('macroDefault:unset-saved');
+      }, '기본 매크로 해제 완료');
+      return;
+    }
+
+    await this.setDefaultMacro(this.macroDraft);
+  }
+
   protected async saveMacro(): Promise<void> {
-    const draft = this.cloneMacro(this.macroDraft);
+    const draft = { ...this.cloneMacro(this.macroDraft), scope: 'global' as const, hostAlias: '' };
     if (!draft.id) {
       draft.id = this.newId('macro');
     }
@@ -1123,6 +2374,37 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     });
   }
 
+  protected async createMacroBackup(): Promise<void> {
+    await this.withBusy(async () => {
+      this.runningLabel = '매크로 백업 파일 생성 중';
+      const result = await this.api.createMacroBackup();
+      this.writeTransferLog('매크로 백업', result);
+      if (result.ok && !result.canceled) {
+        this.showToast(result.message);
+      }
+      this.render('backup:macro-create');
+    });
+  }
+
+  protected async restoreMacroBackup(): Promise<void> {
+    if (!confirm('백업 파일 내용으로 현재 매크로를 덮어쓸까요?')) {
+      return;
+    }
+
+    await this.withBusy(async () => {
+      this.runningLabel = '매크로 백업 파일 복원 중';
+      const result = await this.api.restoreMacroBackup();
+      this.writeTransferLog('매크로 복원', result);
+      if (result.ok && !result.canceled) {
+        await this.loadMacros();
+        this.workspaceMode = 'settings';
+        this.activeSettingsPanel = 'backup';
+        this.showToast(result.message);
+      }
+      this.render('backup:macro-restore');
+    });
+  }
+
   protected isRunnableHost(host: SshHostEntry): boolean {
     const alias = this.runnableAlias(host);
     return Boolean(alias && !/[*?\s]/.test(alias));
@@ -1132,6 +2414,14 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     return (host.alias || host.hostPatterns.split(/\s+/)[0] || '').trim();
   }
 
+  private hostStatusKey(host: SshHostEntry): string {
+    return this.hostStatusKeyFromAlias(this.runnableAlias(host) || host.alias || host.hostPatterns || host.id);
+  }
+
+  private hostStatusKeyFromAlias(alias: string): string {
+    return String(alias || '').trim().toLowerCase();
+  }
+
   protected hostSubtitle(host: SshHostEntry): string {
     const user = host.user ? `${host.user}@` : '';
     const hostName = host.hostName || 'HostName 없음';
@@ -1139,17 +2429,48 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     return `${user}${hostName}${port}`;
   }
 
+  protected formatRemoteFileSize(entry: RemoteFileEntry): string {
+    if (this.isRemoteDirectoryLike(entry)) {
+      return '-';
+    }
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let size = Number(entry.size || 0);
+    let unitIndex = 0;
+    while (size >= 1024 && unitIndex < units.length - 1) {
+      size /= 1024;
+      unitIndex += 1;
+    }
+    return `${unitIndex === 0 ? size : size.toFixed(size >= 10 ? 1 : 2)} ${units[unitIndex]}`;
+  }
+
+  protected formatRemoteFileModifiedAt(entry: RemoteFileEntry): string {
+    if (!entry.modifiedAt) {
+      return '-';
+    }
+    return new Date(entry.modifiedAt).toLocaleString();
+  }
+
+  protected isRemoteDirectoryLike(entry: RemoteFileEntry): boolean {
+    return entry.type === 'directory' || entry.type === 'symlink';
+  }
+
   protected setPanel(panel: Panel): void {
     this.workspaceMode = 'hosts';
     this.activePanel = panel;
     this.closeDropdowns();
+    if (panel === 'macros') {
+      this.selectFirstHostMacro();
+    }
     this.render('setPanel');
     if (panel === 'terminal') {
       this.scheduleXtermFit();
     }
+    if (panel === 'files' && this.fileEntries.length === 0 && this.fileLog === '파일 목록 조회 전입니다.') {
+      void this.loadRemoteFiles('/');
+    }
   }
 
-  protected async openSettings(panel: SettingsPanel = this.activeSettingsPanel): Promise<void> {
+  protected async openSettings(panel: SettingsPanel = 'info'): Promise<void> {
     this.workspaceMode = 'settings';
     this.activeSettingsPanel = panel;
     this.closeDropdowns();
@@ -1202,6 +2523,11 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.render('loadConfig');
   }
 
+  private async loadAppInfo(): Promise<void> {
+    this.appInfo = await this.api.getAppInfo();
+    this.render('loadAppInfo');
+  }
+
   private async loadKeyStatus(): Promise<void> {
     this.keyStatus = await this.api.getKeyStatus();
     this.render('loadKeyStatus');
@@ -1209,10 +2535,11 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   private async loadMacros(): Promise<void> {
     this.macros = await this.api.listMacros();
-    if (!this.macros.some((macro) => macro.id === this.selectedRunMacroId)) {
+    if (!this.availableRunMacros.some((macro) => macro.id === this.selectedRunMacroId)) {
       this.selectedRunMacroId = '';
     }
     this.selectFirstMacro();
+    this.selectFirstHostMacro();
     this.render('loadMacros');
   }
 
@@ -1222,11 +2549,11 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.hostStatusCheckedAt = '';
     this.runningLabel = '전체 Host 접속 상태 확인 중';
 
-    this.hostStatusById.clear();
     this.hosts.forEach((host) => {
       const alias = this.runnableAlias(host);
+      const key = this.hostStatusKey(host);
       if (this.isRunnableHost(host)) {
-        this.hostStatusById.set(host.id, {
+        this.hostStatusById.set(key, {
           id: host.id,
           alias,
           ok: false,
@@ -1236,7 +2563,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
           checkedAt,
         });
       } else {
-        this.hostStatusById.set(host.id, {
+        this.hostStatusById.set(key, {
           id: host.id,
           alias,
           ok: false,
@@ -1251,13 +2578,52 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
     try {
       const statuses = await this.api.testHostStatuses({ hosts: this.hosts });
-      statuses.forEach((status) => this.hostStatusById.set(status.id, status));
+      statuses.forEach((status) => this.hostStatusById.set(this.hostStatusKeyFromAlias(status.alias) || status.id, status));
       this.hostStatusCheckedAt = new Date().toLocaleString();
       this.render('hostStatus:done');
     } finally {
       this.hostStatusChecking = false;
       this.render('hostStatus:end');
     }
+  }
+
+  private setHostConnectionStatus(
+    host: SshHostEntry,
+    status: 'online' | 'offline' | 'checking',
+    ok: boolean,
+    message: string,
+    durationMs = 0,
+  ): void {
+    const alias = this.runnableAlias(host);
+    const target =
+      this.hosts.find((item) => item.id === host.id) ||
+      this.hosts.find((item) => {
+        const itemAlias = this.runnableAlias(item);
+        return Boolean(alias && (itemAlias === alias || item.hostPatterns.split(/\s+/).includes(alias)));
+      }) ||
+      host;
+
+    if (!target.id) {
+      return;
+    }
+
+    const checkedAt = new Date().toISOString();
+    const entry: HostStatusView =
+      status === 'checking'
+        ? { id: target.id, alias, ok: false, status, durationMs, message, checkedAt }
+        : { id: target.id, alias, ok, status, durationMs, message, checkedAt };
+    this.hostStatusById.set(this.hostStatusKey(target), entry);
+    this.render('hostStatus:single-update');
+  }
+
+  private applyConnectionTestStatus(host: SshHostEntry, result: RemoteRunResult): void {
+    const durationMs = result.steps.reduce((sum, step) => sum + (step.durationMs || 0), 0);
+    const message = result.ok
+      ? '접속 가능'
+      : result.knownHostIssue
+        ? `known_hosts 충돌: ${result.knownHostIssue.host || result.hostAlias}`
+        : '접속 실패';
+    this.setHostConnectionStatus(host, result.ok ? 'online' : 'offline', result.ok, message, durationMs);
   }
 
   private async persistHosts(message: string, preferredHostPatterns = ''): Promise<void> {
@@ -1287,7 +2653,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   private selectFirstMacro(): void {
-    const selected = this.macros.find((macro) => macro.id === this.selectedMacroId) || this.macros[0];
+    const selected = this.globalMacros.find((macro) => macro.id === this.selectedMacroId) || this.globalMacros[0];
     if (selected) {
       this.selectedMacroId = selected.id;
       this.macroDraft = this.cloneMacro(selected);
@@ -1296,14 +2662,30 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     }
 
     this.selectedMacroId = 'new';
-    this.macroDraft = this.emptyMacro();
+    this.macroDraft = this.emptyMacro('global');
     this.render('selectFirstMacro:empty');
+  }
+
+  private selectFirstHostMacro(): void {
+    const alias = this.selectedHostAlias;
+    const selected = this.selectedHostMacros.find((macro) => macro.id === this.selectedHostMacroId) || this.selectedHostMacros[0];
+    if (selected) {
+      this.selectedHostMacroId = selected.id;
+      this.hostMacroDraft = this.cloneMacro(selected);
+      this.render('selectFirstHostMacro:selected');
+      return;
+    }
+
+    this.selectedHostMacroId = 'new';
+    this.hostMacroDraft = this.emptyMacro('host', alias);
+    this.render('selectFirstHostMacro:empty');
   }
 
   private closeDropdowns(): void {
     this.hostTagDropdownOpen = false;
     this.proxyJumpDropdownOpen = false;
     this.runMacroDropdownOpen = false;
+    this.fileActionDropdownOpen = false;
     this.hostTagSearch = '';
     this.proxyJumpSearch = '';
     this.runMacroSearch = '';
@@ -1324,10 +2706,231 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.remoteKeyLog = '등록 상태 확인 전입니다.';
   }
 
+  private resetRemoteFileState(): void {
+    this.fileRemotePath = '/';
+    this.fileEntries = [];
+    this.fileLog = '파일 목록 조회 전입니다.';
+    this.fileOperationStatus = '';
+    this.fileOperationActive = false;
+    this.fileContextMenu = { open: false, x: 0, y: 0, entry: null };
+    this.selectedFilePaths = [];
+    this.fileActionDropdownOpen = false;
+    this.fileDragActive = false;
+    this.remoteFileDragPath = '';
+    this.remoteDropTargetPath = '';
+    this.viewerTabs = [];
+    this.activeViewerId = '';
+    this.disposeViewerEditor();
+  }
+
+  private clearFileDragState(reason = 'files:drag-clear', includeRemoteSource = false): void {
+    if (!this.fileDragActive && !this.remoteDropTargetPath && (!includeRemoteSource || !this.remoteFileDragPath)) {
+      return;
+    }
+    this.fileDragActive = false;
+    this.remoteDropTargetPath = '';
+    if (includeRemoteSource) {
+      this.remoteFileDragPath = '';
+    }
+    this.render(reason);
+  }
+
+  private loadRemoteFilesIfVisible(): void {
+    if (this.workspaceMode !== 'hosts' || this.activePanel !== 'files' || this.busy || this.initializing) {
+      return;
+    }
+    void this.loadRemoteFiles('/');
+  }
+
   private applyRemoteKeyStatus(result: RemoteAuthorizedKeysResult): void {
     this.remoteKeyStatus = result;
     this.remoteAuthorizedKeys = result.remoteKeys;
     this.render('remoteKeyStatus:apply');
+  }
+
+  private applyRemoteFileList(result: RemoteFileListResult): void {
+    this.fileRemotePath = this.normalizeRemoteFilePath(result.path || '/');
+    this.fileEntries = result.entries || [];
+    this.fileLog = `${result.message} (${this.fileEntries.length}개)`;
+    this.fileContextMenu = { open: false, x: 0, y: 0, entry: null };
+    this.selectedFilePaths = [];
+    this.fileActionDropdownOpen = false;
+    this.render('remoteFiles:apply');
+  }
+
+  private normalizeRemoteFilePath(remotePath: string): string {
+    const raw = String(remotePath || '/').trim() || '/';
+    const absolute = raw.startsWith('/') ? raw : `/${raw}`;
+    const parts: string[] = [];
+    absolute.split('/').forEach((part) => {
+      if (!part || part === '.') {
+        return;
+      }
+      if (part === '..') {
+        parts.pop();
+        return;
+      }
+      parts.push(part);
+    });
+    return `/${parts.join('/')}`;
+  }
+
+  private parentRemoteFilePath(remotePath: string): string {
+    const normalized = this.normalizeRemoteFilePath(remotePath);
+    if (normalized === '/') {
+      return '/';
+    }
+    const parts = normalized.split('/').filter(Boolean);
+    parts.pop();
+    return `/${parts.join('/')}`;
+  }
+
+  private remoteJoin(basePath: string, name: string): string {
+    const base = this.normalizeRemoteFilePath(basePath);
+    return this.normalizeRemoteFilePath(`${base === '/' ? '' : base}/${name}`);
+  }
+
+  private renderMarkdown(source: string): string {
+    const lines = String(source || '').replace(/\r\n/g, '\n').split('\n');
+    const html: string[] = [];
+    let index = 0;
+    let inCode = false;
+    let codeBuffer: string[] = [];
+    let codeLanguage = '';
+
+    const flushParagraph = (paragraph: string[]) => {
+      if (paragraph.length === 0) {
+        return;
+      }
+      html.push(`<p>${this.renderMarkdownInline(paragraph.join(' '))}</p>`);
+      paragraph.length = 0;
+    };
+
+    const paragraph: string[] = [];
+    while (index < lines.length) {
+      const line = lines[index];
+      const fence = line.match(/^```(\S*)\s*$/);
+      if (fence) {
+        if (inCode) {
+          html.push(`<pre><code class="language-${this.escapeHtml(codeLanguage)}">${this.escapeHtml(codeBuffer.join('\n'))}</code></pre>`);
+          codeBuffer = [];
+          codeLanguage = '';
+          inCode = false;
+        } else {
+          flushParagraph(paragraph);
+          inCode = true;
+          codeLanguage = fence[1] || '';
+        }
+        index += 1;
+        continue;
+      }
+
+      if (inCode) {
+        codeBuffer.push(line);
+        index += 1;
+        continue;
+      }
+
+      if (!line.trim()) {
+        flushParagraph(paragraph);
+        index += 1;
+        continue;
+      }
+
+      const heading = line.match(/^(#{1,6})\s+(.+)$/);
+      if (heading) {
+        flushParagraph(paragraph);
+        const level = heading[1].length;
+        html.push(`<h${level}>${this.renderMarkdownInline(heading[2])}</h${level}>`);
+        index += 1;
+        continue;
+      }
+
+      if (/^\s*---+\s*$/.test(line)) {
+        flushParagraph(paragraph);
+        html.push('<hr>');
+        index += 1;
+        continue;
+      }
+
+      const quote = line.match(/^>\s?(.*)$/);
+      if (quote) {
+        flushParagraph(paragraph);
+        const quotes: string[] = [];
+        while (index < lines.length) {
+          const next = lines[index].match(/^>\s?(.*)$/);
+          if (!next) {
+            break;
+          }
+          quotes.push(next[1]);
+          index += 1;
+        }
+        html.push(`<blockquote><p>${this.renderMarkdownInline(quotes.join(' '))}</p></blockquote>`);
+        continue;
+      }
+
+      const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
+      if (unordered) {
+        flushParagraph(paragraph);
+        const items: string[] = [];
+        while (index < lines.length) {
+          const next = lines[index].match(/^\s*[-*+]\s+(.+)$/);
+          if (!next) {
+            break;
+          }
+          items.push(`<li>${this.renderMarkdownInline(next[1])}</li>`);
+          index += 1;
+        }
+        html.push(`<ul>${items.join('')}</ul>`);
+        continue;
+      }
+
+      const ordered = line.match(/^\s*\d+\.\s+(.+)$/);
+      if (ordered) {
+        flushParagraph(paragraph);
+        const items: string[] = [];
+        while (index < lines.length) {
+          const next = lines[index].match(/^\s*\d+\.\s+(.+)$/);
+          if (!next) {
+            break;
+          }
+          items.push(`<li>${this.renderMarkdownInline(next[1])}</li>`);
+          index += 1;
+        }
+        html.push(`<ol>${items.join('')}</ol>`);
+        continue;
+      }
+
+      paragraph.push(line.trim());
+      index += 1;
+    }
+
+    if (inCode) {
+      html.push(`<pre><code class="language-${this.escapeHtml(codeLanguage)}">${this.escapeHtml(codeBuffer.join('\n'))}</code></pre>`);
+    }
+    flushParagraph(paragraph);
+    return html.join('\n');
+  }
+
+  private renderMarkdownInline(value: string): string {
+    let html = this.escapeHtml(value);
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, url: string) => {
+      const safeUrl = /^(https?:\/\/|\.{0,2}\/|#)/i.test(url) ? url : '#';
+      return `<a href="${this.escapeHtml(safeUrl)}">${label}</a>`;
+    });
+    return html;
+  }
+
+  private escapeHtml(value: string): string {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   private applyRawSshConfig(result: RawSshConfig): void {
@@ -1346,6 +2949,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     const message = this.describeError(error);
     const state = this.getExecutionState(alias);
     this.setExecutionSummary(title, 'failed', alias, message);
+    state.knownHostIssue = null;
     state.log = [`# ${title}: ${alias}`, 'status: failed', `host: ${alias}`, '', `error:\n${message}`, ''].join('\n');
     state.streamKind = '';
     this.scheduleExecutionLogScroll(alias);
@@ -1372,6 +2976,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     const state = this.getExecutionState(result.hostAlias);
     state.log = next;
     state.streamKind = '';
+    state.knownHostIssue = result.knownHostIssue || null;
     this.scheduleExecutionLogScroll(result.hostAlias);
     this.render('appendRunResult');
   }
@@ -1407,9 +3012,14 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       summary: null,
       activeRunId: '',
       streamKind: '',
+      knownHostIssue: null,
     };
     this.executionStates.set(key, state);
     return state;
+  }
+
+  private isExecutionRunning(alias: string): boolean {
+    return this.getExecutionState(alias).summary?.status === 'running';
   }
 
   private handleRunEvent(event: RemoteRunEvent): void {
@@ -1421,6 +3031,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     if (event.type === 'start') {
       state.activeRunId = event.runId;
       state.streamKind = '';
+      state.knownHostIssue = null;
       state.summary = {
         title: this.runEventTitle(event),
         status: 'running',
@@ -1464,6 +3075,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         break;
       case 'done': {
         const ok = event.result?.ok ?? false;
+        state.knownHostIssue = event.result?.knownHostIssue || null;
         state.summary = {
           title: this.runEventTitle(event),
           status: ok ? 'success' : 'failed',
@@ -1475,6 +3087,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         break;
       }
       case 'error':
+        state.knownHostIssue = null;
         state.summary = {
           title: this.runEventTitle(event),
           status: 'failed',
@@ -1587,6 +3200,31 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
     this.backupLog = lines.join('\n');
     this.render('transferLog:write');
+  }
+
+  private writeFileTransferLog(title: string, result: RemoteFileTransferResult): void {
+    const lines = [
+      `# ${title}`,
+      `status: ${result.ok ? 'ok' : result.canceled ? 'canceled' : 'failed'}`,
+      `host: ${result.hostAlias}`,
+      `remote: ${result.remotePath}`,
+      result.targetPath ? `target: ${result.targetPath}` : '',
+      result.localPath ? `local: ${result.localPath}` : '',
+      result.localPaths?.length ? `local paths:\n${result.localPaths.map((item) => `- ${item}`).join('\n')}` : '',
+      result.transferred?.length ? `transferred:\n${result.transferred.map((item) => `- ${item}`).join('\n')}` : '',
+      '',
+      result.message,
+    ].filter((line) => line !== '');
+
+    this.fileLog = lines.join('\n');
+    this.setFileOperationStatus(result.message, false);
+    this.render('fileTransferLog:write');
+  }
+
+  private setFileOperationStatus(message: string, active: boolean): void {
+    this.fileOperationStatus = message;
+    this.fileOperationActive = active;
+    this.render('fileOperation:status');
   }
 
   private handleTerminalData(event: TerminalEvent): void {
@@ -1756,7 +3394,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   private scheduleMacroEditorSync(): void {
-    if (this.workspaceMode !== 'settings' || this.activeSettingsPanel !== 'macros') {
+    if (!this.isMacroEditorVisible()) {
       this.disposeMacroEditor();
       return;
     }
@@ -1773,7 +3411,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   private async ensureMacroEditor(): Promise<void> {
-    if (this.workspaceMode !== 'settings' || this.activeSettingsPanel !== 'macros') {
+    if (!this.isMacroEditorVisible()) {
       this.disposeMacroEditor();
       return;
     }
@@ -1784,12 +3422,16 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     }
 
     const monaco = await this.loadMonaco();
-    if (this.workspaceMode !== 'settings' || this.activeSettingsPanel !== 'macros' || this.macroScriptEditorHost?.nativeElement !== host) {
+    if (!this.isMacroEditorVisible() || this.macroScriptEditorHost?.nativeElement !== host) {
       return;
     }
 
+    if (this.macroEditor && this.macroEditorHostElement !== host) {
+      this.disposeMacroEditor();
+    }
+
     if (!this.macroEditorModel || this.macroEditorModel.isDisposed()) {
-      this.macroEditorModel = monaco.editor.createModel(this.macroDraft.script || '', 'shell');
+      this.macroEditorModel = monaco.editor.createModel(this.activeMacroEditorDraft().script || '', 'shell');
     }
 
     if (!this.macroEditor) {
@@ -1812,13 +3454,15 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         wordWrap: 'on',
       });
       this.macroEditor = editor;
+      this.macroEditorHostElement = host;
       this.macroEditorChangeDisposable = editor.onDidChangeModelContent(() => {
         if (this.macroEditorValueSyncing) {
           return;
         }
         const nextScript = this.macroEditor?.getValue() || '';
-        if (this.macroDraft.script !== nextScript) {
-          this.macroDraft.script = nextScript;
+        const draft = this.activeMacroEditorDraft();
+        if (draft.script !== nextScript) {
+          draft.script = nextScript;
         }
       });
       this.macroEditorResizeObserver = new ResizeObserver(() => this.scheduleMacroEditorLayout());
@@ -1830,7 +3474,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.scheduleMacroEditorLayout();
   }
 
-  private async loadMonaco(): Promise<typeof import('monaco-editor/esm/vs/editor/editor.api.js')> {
+  private async loadMonaco(): Promise<MonacoApi> {
     if (this.monacoApi) {
       return this.monacoApi;
     }
@@ -1838,20 +3482,190 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.configureMonacoWorkers();
     const monaco = await import('monaco-editor/esm/vs/editor/editor.api.js');
     this.registerShellLanguage(monaco);
+    this.registerBasicMonacoLanguages(monaco);
     this.monacoApi = monaco;
     return monaco;
   }
 
-  private registerShellLanguage(monaco: typeof import('monaco-editor/esm/vs/editor/editor.api.js')): void {
-    if (monaco.languages.getLanguages().some((language) => language.id === 'shell')) {
+  private registerBasicMonacoLanguages(monaco: MonacoApi): void {
+    const codeLikeLanguages = [
+      'bat',
+      'c',
+      'clojure',
+      'cpp',
+      'csharp',
+      'dockerfile',
+      'go',
+      'graphql',
+      'hcl',
+      'ini',
+      'java',
+      'javascript',
+      'kotlin',
+      'lua',
+      'perl',
+      'php',
+      'powershell',
+      'python',
+      'ruby',
+      'rust',
+      'sql',
+      'swift',
+      'typescript',
+      'yaml',
+    ];
+    codeLikeLanguages.forEach((id) => this.registerCodeLikeLanguage(monaco, id));
+    ['css', 'less', 'scss'].forEach((id) => this.registerCssLikeLanguage(monaco, id));
+    ['html', 'xml'].forEach((id) => this.registerMarkupLanguage(monaco, id));
+    ['markdown', 'mdx'].forEach((id) => this.registerMarkdownLanguage(monaco, id));
+    this.registerJsonLanguage(monaco);
+  }
+
+  private ensureMonacoLanguage(monaco: MonacoApi, id: string): boolean {
+    if (this.registeredMonacoLanguages.has(id)) {
+      return false;
+    }
+    if (!monaco.languages.getLanguages().some((language) => language.id === id)) {
+      monaco.languages.register({ id });
+    }
+    return true;
+  }
+
+  private registerCodeLikeLanguage(monaco: MonacoApi, id: string): void {
+    if (!this.ensureMonacoLanguage(monaco, id)) {
+      return;
+    }
+    monaco.languages.setMonarchTokensProvider(id, {
+      defaultToken: '',
+      tokenizer: {
+        root: [
+          [/\/\/.*$/, 'comment'],
+          [/#.*$/, 'comment'],
+          [/\/\*/, 'comment', '@comment'],
+          [/"([^"\\]|\\.)*$/, 'string.invalid'],
+          [/"/, 'string', '@stringDouble'],
+          [/'([^'\\]|\\.)*$/, 'string.invalid'],
+          [/'/, 'string', '@stringSingle'],
+          [/`/, 'string', '@stringBacktick'],
+          [/\b(class|def|function|fn|const|let|var|if|else|elif|for|while|switch|case|return|break|continue|try|catch|finally|throw|import|from|export|async|await|public|private|protected|static|new|extends|implements|interface|type|struct|enum|package|module|use|match|select|where|and|or|not|in|is|true|false|null|None|nil)\b/, 'keyword'],
+          [/\b(string|number|boolean|void|int|float|double|char|bool|object|any|unknown|never|Promise|Array|Map|Set)\b/, 'type.identifier'],
+          [/\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/, 'number'],
+          [/[{}()[\]]/, '@brackets'],
+        ],
+        comment: [
+          [/[^/*]+/, 'comment'],
+          [/\*\//, 'comment', '@pop'],
+          [/[/*]/, 'comment'],
+        ],
+        stringDouble: [
+          [/[^\\"]+/, 'string'],
+          [/\\./, 'string.escape'],
+          [/"/, 'string', '@pop'],
+        ],
+        stringSingle: [
+          [/[^\\']+/, 'string'],
+          [/\\./, 'string.escape'],
+          [/'/, 'string', '@pop'],
+        ],
+        stringBacktick: [
+          [/[^\\`]+/, 'string'],
+          [/\\./, 'string.escape'],
+          [/`/, 'string', '@pop'],
+        ],
+      },
+    });
+    this.registeredMonacoLanguages.add(id);
+  }
+
+  private registerCssLikeLanguage(monaco: MonacoApi, id: string): void {
+    if (!this.ensureMonacoLanguage(monaco, id)) {
+      return;
+    }
+    monaco.languages.setMonarchTokensProvider(id, {
+      defaultToken: '',
+      tokenizer: {
+        root: [
+          [/\/\*/, 'comment', '@comment'],
+          [/[.#]?[a-zA-Z_-][\w-]*(?=\s*\{)/, 'type.identifier'],
+          [/[a-zA-Z-]+(?=\s*:)/, 'attribute.name'],
+          [/#[0-9a-fA-F]{3,8}\b/, 'number.hex'],
+          [/\b\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|s|ms)?\b/, 'number'],
+          [/"([^"\\]|\\.)*"/, 'string'],
+          [/'([^'\\]|\\.)*'/, 'string'],
+          [/[{}()[\]:;,]/, '@brackets'],
+        ],
+        comment: [
+          [/[^/*]+/, 'comment'],
+          [/\*\//, 'comment', '@pop'],
+          [/[/*]/, 'comment'],
+        ],
+      },
+    });
+    this.registeredMonacoLanguages.add(id);
+  }
+
+  private registerMarkupLanguage(monaco: MonacoApi, id: string): void {
+    if (!this.ensureMonacoLanguage(monaco, id)) {
+      return;
+    }
+    monaco.languages.setMonarchTokensProvider(id, {
+      defaultToken: '',
+      tokenizer: {
+        root: [
+          [/<!--/, 'comment', '@comment'],
+          [/<\/?[a-zA-Z][\w:-]*/, 'tag', '@tag'],
+          [/&\w+;/, 'string.escape'],
+        ],
+        comment: [
+          [/[^-]+/, 'comment'],
+          [/-->/, 'comment', '@pop'],
+          [/-/, 'comment'],
+        ],
+        tag: [
+          [/[a-zA-Z_:][\w:.-]*(?=\=)/, 'attribute.name'],
+          [/=/, 'delimiter'],
+          [/"[^"]*"/, 'string'],
+          [/'[^']*'/, 'string'],
+          [/\/?>/, 'tag', '@pop'],
+          [/\s+/, 'white'],
+        ],
+      },
+    });
+    this.registeredMonacoLanguages.add(id);
+  }
+
+  private registerMarkdownLanguage(monaco: MonacoApi, id: string): void {
+    if (!this.ensureMonacoLanguage(monaco, id)) {
+      return;
+    }
+    monaco.languages.setMonarchTokensProvider(id, {
+      defaultToken: '',
+      tokenizer: {
+        root: [
+          [/^#{1,6}\s.*$/, 'keyword'],
+          [/^>\s.*$/, 'comment'],
+          [/^\s*[-*+]\s+/, 'delimiter'],
+          [/`[^`]+`/, 'string'],
+          [/\*\*[^*]+\*\*/, 'strong'],
+          [/\[[^\]]+\]\([^)]+\)/, 'string.link'],
+        ],
+      },
+    });
+    this.registeredMonacoLanguages.add(id);
+  }
+
+  private registerShellLanguage(monaco: MonacoApi): void {
+    if (this.registeredMonacoLanguages.has('shell')) {
       return;
     }
 
-    monaco.languages.register({
-      id: 'shell',
-      aliases: ['Shell Script', 'bash', 'sh'],
-      extensions: ['.sh', '.bash'],
-    });
+    if (!monaco.languages.getLanguages().some((language) => language.id === 'shell')) {
+      monaco.languages.register({
+        id: 'shell',
+        aliases: ['Shell Script', 'bash', 'sh'],
+        extensions: ['.sh', '.bash'],
+      });
+    }
     monaco.languages.setLanguageConfiguration('shell', {
       comments: { lineComment: '#' },
       brackets: [
@@ -1888,6 +3702,40 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         ],
       },
     });
+    this.registeredMonacoLanguages.add('shell');
+  }
+
+  private registerJsonLanguage(monaco: MonacoApi): void {
+    if (this.registeredMonacoLanguages.has('json')) {
+      return;
+    }
+    if (!monaco.languages.getLanguages().some((language) => language.id === 'json')) {
+      monaco.languages.register({ id: 'json' });
+    }
+    monaco.languages.setMonarchTokensProvider('json', {
+      defaultToken: '',
+      tokenizer: {
+        root: [
+          [/"(?:[^"\\]|\\.)*"\s*(?=:)/, 'key'],
+          [/"(?:[^"\\]|\\.)*"/, 'string'],
+          [/\b(true|false|null)\b/, 'keyword'],
+          [/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/, 'number'],
+          [/[{}[\],:]/, 'delimiter'],
+        ],
+      },
+    });
+    this.registeredMonacoLanguages.add('json');
+  }
+
+  private isMacroEditorVisible(): boolean {
+    return (
+      (this.workspaceMode === 'settings' && this.activeSettingsPanel === 'macros') ||
+      (this.workspaceMode === 'hosts' && this.activePanel === 'macros')
+    );
+  }
+
+  private activeMacroEditorDraft(): MacroDefinition {
+    return this.workspaceMode === 'hosts' && this.activePanel === 'macros' ? this.hostMacroDraft : this.macroDraft;
   }
 
   private configureMonacoWorkers(): void {
@@ -1911,7 +3759,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       return;
     }
 
-    const nextScript = this.macroDraft.script || '';
+    const nextScript = this.activeMacroEditorDraft().script || '';
     if (this.macroEditor.getValue() === nextScript) {
       return;
     }
@@ -1976,8 +3824,181 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.macroEditor = null;
     this.macroEditorModel?.dispose();
     this.macroEditorModel = null;
+    this.macroEditorHostElement = null;
     this.macroEditorSyncQueued = false;
     this.macroEditorValueSyncing = false;
+  }
+
+  private scheduleViewerEditorSync(): void {
+    if (this.workspaceMode !== 'hosts' || this.activePanel !== 'files' || this.activeViewer?.kind !== 'editor') {
+      this.disposeViewerEditor();
+      return;
+    }
+
+    if (this.viewerEditorSyncQueued) {
+      return;
+    }
+
+    this.viewerEditorSyncQueued = true;
+    window.setTimeout(() => {
+      this.viewerEditorSyncQueued = false;
+      void this.ensureViewerEditor();
+    }, 0);
+  }
+
+  private async ensureViewerEditor(): Promise<void> {
+    const tab = this.activeViewer;
+    if (this.workspaceMode !== 'hosts' || this.activePanel !== 'files' || tab?.kind !== 'editor') {
+      this.disposeViewerEditor();
+      return;
+    }
+
+    const host = this.viewerEditorHost?.nativeElement;
+    if (!host) {
+      return;
+    }
+
+    const monaco = await this.loadMonaco();
+    const currentTab = this.activeViewer;
+    if (
+      this.workspaceMode !== 'hosts' ||
+      this.activePanel !== 'files' ||
+      currentTab?.id !== tab.id ||
+      currentTab.kind !== 'editor' ||
+      this.viewerEditorHost?.nativeElement !== host
+    ) {
+      return;
+    }
+
+    if (this.viewerEditorTabId && this.viewerEditorTabId !== tab.id) {
+      this.disposeViewerEditor();
+    }
+
+    if (!this.viewerEditorModel || this.viewerEditorModel.isDisposed()) {
+      this.viewerEditorModel = monaco.editor.createModel(tab.content || '', tab.language || 'plaintext');
+      this.viewerEditorTabId = tab.id;
+    }
+
+    if (!this.viewerEditor) {
+      const editor = monaco.editor.create(host, {
+        model: this.viewerEditorModel,
+        theme: 'vs',
+        automaticLayout: false,
+        cursorBlinking: 'smooth',
+        fixedOverflowWidgets: true,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        fontSize: 12,
+        lineHeight: 18,
+        minimap: { enabled: false },
+        overviewRulerBorder: false,
+        padding: { top: 8, bottom: 8 },
+        renderLineHighlight: 'gutter',
+        scrollBeyondLastLine: false,
+        smoothScrolling: true,
+        tabSize: 2,
+        wordWrap: 'on',
+      });
+      this.viewerEditor = editor;
+      this.viewerEditorChangeDisposable = editor.onDidChangeModelContent(() => {
+        if (this.viewerEditorValueSyncing) {
+          return;
+        }
+        const editingTab = this.viewerTabs.find((item) => item.id === this.viewerEditorTabId);
+        if (!editingTab) {
+          return;
+        }
+        const nextContent = this.viewerEditor?.getValue() || '';
+        editingTab.content = nextContent;
+        editingTab.dirty = nextContent !== editingTab.originalContent;
+        this.queueRender();
+      });
+      this.viewerEditorResizeObserver = new ResizeObserver(() => this.scheduleViewerEditorLayout());
+      this.viewerEditorResizeObserver.observe(host);
+    }
+
+    this.syncViewerEditorValue(tab);
+    this.layoutViewerEditor();
+    this.scheduleViewerEditorLayout();
+  }
+
+  private syncViewerEditorValue(tab: FileViewerTab): void {
+    if (!this.viewerEditor || !this.viewerEditorModel) {
+      return;
+    }
+
+    const monaco = this.monacoApi;
+    if (monaco) {
+      monaco.editor.setModelLanguage(this.viewerEditorModel, tab.language || 'plaintext');
+    }
+
+    const nextContent = tab.content || '';
+    if (this.viewerEditor.getValue() === nextContent) {
+      return;
+    }
+
+    const position = this.viewerEditor.getPosition();
+    this.viewerEditorValueSyncing = true;
+    this.viewerEditor.setValue(nextContent);
+    this.viewerEditorValueSyncing = false;
+    if (position) {
+      this.viewerEditor.setPosition(position);
+    }
+  }
+
+  private layoutViewerEditor(): void {
+    const element = this.viewerEditorHost?.nativeElement;
+    if (!this.viewerEditor || !element) {
+      return;
+    }
+
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      this.scheduleViewerEditorLayout();
+      return;
+    }
+
+    this.viewerEditor.layout({
+      width: Math.max(320, Math.floor(rect.width)),
+      height: Math.max(256, Math.floor(rect.height)),
+    });
+  }
+
+  private scheduleViewerEditorLayout(): void {
+    if (!this.viewerEditor) {
+      return;
+    }
+
+    if (this.viewerEditorLayoutFrame) {
+      cancelAnimationFrame(this.viewerEditorLayoutFrame);
+    }
+
+    this.viewerEditorLayoutFrame = requestAnimationFrame(() => {
+      this.viewerEditorLayoutFrame = 0;
+      this.layoutViewerEditor();
+
+      window.clearTimeout(this.viewerEditorLayoutTimeout);
+      this.viewerEditorLayoutTimeout = window.setTimeout(() => this.layoutViewerEditor(), 80);
+    });
+  }
+
+  private disposeViewerEditor(): void {
+    if (this.viewerEditorLayoutFrame) {
+      cancelAnimationFrame(this.viewerEditorLayoutFrame);
+      this.viewerEditorLayoutFrame = 0;
+    }
+    window.clearTimeout(this.viewerEditorLayoutTimeout);
+    this.viewerEditorLayoutTimeout = 0;
+    this.viewerEditorResizeObserver?.disconnect();
+    this.viewerEditorResizeObserver = null;
+    this.viewerEditorChangeDisposable?.dispose();
+    this.viewerEditorChangeDisposable = null;
+    this.viewerEditor?.dispose();
+    this.viewerEditor = null;
+    this.viewerEditorModel?.dispose();
+    this.viewerEditorModel = null;
+    this.viewerEditorTabId = '';
+    this.viewerEditorSyncQueued = false;
+    this.viewerEditorValueSyncing = false;
   }
 
   private async withBusy(action: () => Promise<void>, successMessage?: string): Promise<void> {
@@ -2026,6 +4047,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.flushRender();
     this.queueRender();
     this.scheduleMacroEditorSync();
+    this.scheduleViewerEditorSync();
   }
 
   private flushRender(): void {
@@ -2091,13 +4113,16 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     };
   }
 
-  private emptyMacro(): MacroDefinition {
+  private emptyMacro(scope: 'global' | 'host' = 'global', hostAlias = ''): MacroDefinition {
     return {
       id: this.newId('macro'),
+      scope,
+      hostAlias: scope === 'host' ? hostAlias : '',
       name: '',
       description: '',
       script: '#!/usr/bin/env bash\nset -e\n',
       uploads: [],
+      isDefault: false,
     };
   }
 
@@ -2108,8 +4133,18 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private cloneMacro(macro: MacroDefinition): MacroDefinition {
     return {
       ...macro,
-      uploads: macro.uploads.map((upload) => ({ ...upload })),
+      scope: macro.scope === 'host' ? 'host' : 'global',
+      hostAlias: macro.scope === 'host' ? macro.hostAlias || '' : '',
+      uploads: (macro.uploads || []).map((upload) => ({ ...upload })),
     };
+  }
+
+  private isGlobalMacro(macro: MacroDefinition): boolean {
+    return macro.scope !== 'host';
+  }
+
+  private isHostMacroForAlias(macro: MacroDefinition, alias: string): boolean {
+    return macro.scope === 'host' && this.hostStatusKeyFromAlias(macro.hostAlias || '') === this.hostStatusKeyFromAlias(alias);
   }
 
   private newId(prefix: string): string {

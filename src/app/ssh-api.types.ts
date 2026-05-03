@@ -49,21 +49,41 @@ export interface MacroUpload {
 
 export interface MacroDefinition {
   id: string;
+  scope?: 'global' | 'host';
+  hostAlias?: string;
   name: string;
   description: string;
   script: string;
   uploads: MacroUpload[];
+  isDefault?: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface AppInfo {
+  title: string;
+  version: string;
+  platform: string;
+  userDataPath: string;
 }
 
 export interface CommandStep {
   label: string;
   command: string;
   code: number;
+  signal?: string;
   stdout: string;
   stderr: string;
   durationMs: number;
+}
+
+export interface KnownHostIssue {
+  kind: 'known-host-changed';
+  host: string;
+  knownHostsPath: string;
+  lineNumber: number;
+  keyType: string;
+  fingerprint: string;
 }
 
 export interface RemoteRunResult {
@@ -71,6 +91,15 @@ export interface RemoteRunResult {
   hostAlias: string;
   macro?: MacroDefinition;
   steps: CommandStep[];
+  knownHostIssue?: KnownHostIssue;
+}
+
+export interface KnownHostFixResult {
+  ok: boolean;
+  knownHostsPath: string;
+  lineNumber: number;
+  removedLine: string;
+  message: string;
 }
 
 export interface RemoteRunEvent {
@@ -86,6 +115,12 @@ export interface RemoteRunEvent {
   result?: RemoteRunResult;
   message?: string;
   at?: string;
+}
+
+export interface RemoteRunInputResult {
+  ok: boolean;
+  runId: string;
+  message: string;
 }
 
 export interface FileTransferResult {
@@ -127,6 +162,53 @@ export interface RemoteAuthorizedKeysResult extends RemoteRunResult {
   registered: boolean;
 }
 
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  type: 'directory' | 'file' | 'symlink' | 'other';
+  size: number;
+  modifiedAt: string;
+  mode: number;
+}
+
+export interface RemoteFileListResult {
+  ok: boolean;
+  hostAlias: string;
+  path: string;
+  parentPath: string;
+  entries: RemoteFileEntry[];
+  message: string;
+}
+
+export interface RemoteFileTransferResult {
+  ok: boolean;
+  canceled?: boolean;
+  hostAlias: string;
+  remotePath: string;
+  targetPath?: string;
+  localPath?: string;
+  localPaths?: string[];
+  transferred?: string[];
+  message: string;
+}
+
+export interface RemoteFileTextResult {
+  ok: boolean;
+  hostAlias: string;
+  remotePath: string;
+  content: string;
+  message: string;
+}
+
+export interface RemoteFileDataResult {
+  ok: boolean;
+  hostAlias: string;
+  remotePath: string;
+  mimeType: string;
+  base64: string;
+  message: string;
+}
+
 export interface TerminalStartResult {
   sessionId: string;
   hostAlias: string;
@@ -140,6 +222,7 @@ export interface TerminalEvent {
 }
 
 export interface SshManagerApi {
+  getAppInfo(): Promise<AppInfo>;
   readConfig(): Promise<SshConfigState>;
   saveConfig(payload: Pick<SshConfigState, 'rawPreamble' | 'rawTail' | 'hosts'>): Promise<SshConfigState>;
   readRawConfig(): Promise<RawSshConfig>;
@@ -148,18 +231,35 @@ export interface SshManagerApi {
   generateKey(payload: { overwrite: boolean; bits: number; comment: string }): Promise<SshKeyStatus>;
   deleteKey(): Promise<SshKeyStatus>;
   testConnection(payload: { runId?: string; hostAlias?: string; host?: SshHostEntry; password?: string }): Promise<RemoteRunResult>;
+  fixKnownHostIssue(payload: { hostAlias?: string; host?: SshHostEntry; knownHostIssue: KnownHostIssue }): Promise<KnownHostFixResult>;
   testHostStatuses(payload: { hosts: SshHostEntry[] }): Promise<HostConnectionStatus[]>;
   inspectAuthorizedKeys(payload: { hostAlias?: string; host?: SshHostEntry; password?: string }): Promise<RemoteAuthorizedKeysResult>;
   patchAuthorizedKey(payload: { hostAlias?: string; host?: SshHostEntry; password?: string }): Promise<RemoteRunResult>;
   deleteAuthorizedKey(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; keyLine: string }): Promise<RemoteRunResult>;
   listMacros(): Promise<MacroDefinition[]>;
   saveMacro(macro: MacroDefinition): Promise<MacroDefinition[]>;
+  saveMacros(macros: MacroDefinition[]): Promise<MacroDefinition[]>;
   deleteMacro(macroId: string): Promise<MacroDefinition[]>;
   runMacro(payload: { runId?: string; hostAlias?: string; host?: SshHostEntry; macroId: string; password?: string }): Promise<RemoteRunResult>;
+  sendRunInput(payload: { runId: string; input: string }): Promise<RemoteRunInputResult>;
   exportMacro(macro: MacroDefinition): Promise<FileTransferResult>;
   importMacro(): Promise<FileTransferResult>;
   createBackup(): Promise<FileTransferResult>;
   restoreBackup(): Promise<FileTransferResult>;
+  createMacroBackup(): Promise<FileTransferResult>;
+  restoreMacroBackup(): Promise<FileTransferResult>;
+  listRemoteFiles(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; path: string }): Promise<RemoteFileListResult>;
+  downloadRemoteFile(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePath: string }): Promise<RemoteFileTransferResult>;
+  downloadRemoteFiles(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePaths: string[] }): Promise<RemoteFileTransferResult>;
+  uploadRemoteFiles(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePath: string; localPaths: string[] }): Promise<RemoteFileTransferResult>;
+  moveRemoteFile(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; sourcePath: string; targetPath: string }): Promise<RemoteFileTransferResult>;
+  moveRemoteFiles(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; sourcePaths: string[]; targetPath: string }): Promise<RemoteFileTransferResult>;
+  readRemoteFileText(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePath: string }): Promise<RemoteFileTextResult>;
+  writeRemoteFileText(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePath: string; content: string }): Promise<RemoteFileTransferResult>;
+  readRemoteFileData(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePath: string }): Promise<RemoteFileDataResult>;
+  deleteRemoteFile(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePath: string }): Promise<RemoteFileTransferResult>;
+  deleteRemoteFiles(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; remotePaths: string[] }): Promise<RemoteFileTransferResult>;
+  getDroppedFilePath(file: File): string;
   startTerminal(payload: { hostAlias?: string; host?: SshHostEntry; password?: string; cols?: number; rows?: number }): Promise<TerminalStartResult>;
   writeTerminal(payload: { sessionId: string; data: string }): Promise<{ ok: boolean }>;
   resizeTerminal(payload: { sessionId: string; cols: number; rows: number }): Promise<{ ok: boolean }>;
