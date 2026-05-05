@@ -54,3 +54,4 @@
 | 2026-05-03 | 052 | 회사 로고 아이콘 적용과 릴리즈 재생성 | [상세](devlog/2026-05-03/052-company-logo-icon-release.md) |
 | 2026-05-03 | 053 | Windows NSIS 이전 언인스톨러 오탐 차단과 릴리즈 재생성 | [상세](devlog/2026-05-03/053-windows-nsis-stale-uninstaller-fix.md) |
 | 2026-05-03 | 054 | Codex Remote connections 설정 버튼과 0.0.5 릴리즈 | [상세](devlog/2026-05-03/054-codex-remote-connections-release-005.md) |
+| 2026-05-05 | 001 | GitHub 공개용 README 소개 강화 | [상세](devlog/2026-05-05/001-public-readme-codex-positioning.md) |
